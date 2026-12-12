@@ -5,7 +5,7 @@
 
 import { createHash, randomInt } from 'node:crypto';
 import type { LobbyLaunch, LobbyLaunchArmy, LobbyOptionValue, LobbyRoom, LobbySlot } from '../../../shared/contract.ts';
-import { LOCKED_LOBBY_OPTIONS, NO_TEAM } from '../../../shared/contract.ts';
+import { NO_TEAM } from '../../../shared/contract.ts';
 import { isFixedSpawn } from '../../../shared/tfafLobby.ts';
 import type { AiRating, LaunchCatalog } from '../../gameOptions/launchCatalog.ts';
 import { lobbyServerTitle } from './lobbyAccess.ts';
@@ -51,7 +51,7 @@ export function computeAiRating(ai: AiRating | undefined, options: Readonly<Reco
   return Math.floor(rating);
 }
 
-/** The options the match plays with: the game's defaults, what the room changed and what a room always plays with. */
+/** The room's options, including the rating mode set at creation, override the game's defaults. */
 function matchOptions(room: LobbyRoom, catalog: LaunchCatalog): Record<string, LobbyOptionValue> {
   const options: Record<string, LobbyOptionValue> = {
     ...catalog.defaults,
@@ -62,7 +62,6 @@ function matchOptions(room: LobbyRoom, catalog: LaunchCatalog): Record<string, L
     // The server knows the game by this title, and the game tells it the title of its options.
     Title: lobbyServerTitle(room.title),
     ...(room.rules ? { GameRules: room.rules } : {}),
-    ...LOCKED_LOBBY_OPTIONS,
   };
   if (room.observers.length > 0) {
     options.AllowObservers = true;

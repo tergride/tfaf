@@ -41,11 +41,8 @@ export const LOBBY_LIMITS = {
 /** 1 is no team in the game's lobby. */
 export const NO_TEAM = 1;
 
-/**
- * Options a TFAF lobby always plays with: its games never affect anyone's rating, and everyone has to know the map
- * before the game starts, while the game's own random map would pick one at launch.
- */
-export const LOCKED_LOBBY_OPTIONS: Readonly<Record<string, LobbyOptionValue>> = { Unranked: 'Yes', RandomMap: 'Off' };
+/** The host chooses the rating mode at creation. The map must be known before launch, so RandomMap stays off. */
+export const LOCKED_LOBBY_OPTIONS: ReadonlySet<string> = new Set(['Unranked', 'RandomMap']);
 
 export type LobbyOptionValue = string | number | boolean;
 
@@ -133,7 +130,7 @@ export interface LobbyRoom {
    * Only players on 0.10.0 read it, and they refuse a room without it and follow its value.
    */
   modIsolation: boolean;
-  /** Options that differ from the game's defaults. */
+  /** The room's locked options and the settings that differ from the game's defaults. */
   options: Record<string, LobbyOptionValue>;
   /** What nobody can build, as the game's `RestrictedCategories`: keys of its restriction presets, unit ids, upgrade names. */
   restrictions: string[];

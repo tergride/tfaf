@@ -61,6 +61,7 @@ const [ratingMax] = defineField('ratingMax');
 const [enforceRatingRange] = defineField('enforceRatingRange');
 const [modIsolation] = defineField('modIsolation');
 const [lobbyMode] = defineField('lobbyMode');
+const [tfafRanked] = defineField('tfafRanked');
 
 const queryClient = useQueryClient();
 const featuredModsQuery = useQuery(queries.featuredMods());
@@ -133,6 +134,7 @@ function currentDraft(): HostGameDraft {
     enforceRatingRange: values.enforceRatingRange ?? false,
     modIsolation: values.modIsolation ?? false,
     lobbyMode: values.lobbyMode ?? 'faf',
+    tfafRanked: values.tfafRanked ?? false,
   };
 }
 
@@ -280,6 +282,14 @@ function onOpenChange(open: boolean): void {
               </button>
             </div>
           </Field>
+
+          <Label v-if="tfafLobby" class="flex cursor-pointer items-start gap-2 font-normal">
+            <Switch v-model="tfafRanked" class="mt-0.5" />
+            <span class="flex flex-col gap-1">
+              <span>{{ t('hostGame.tfafRanked') }}</span>
+              <span class="text-[13px] text-muted-foreground">{{ t('hostGame.tfafRankedHint') }}</span>
+            </span>
+          </Label>
 
           <Field :data-invalid="!!errors.title">
             <FieldLabel for="game-title">{{ t('hostGame.name') }}</FieldLabel>

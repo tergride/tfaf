@@ -40,8 +40,8 @@ function map(spots: number, folderName = 'theta.v0001'): LobbyMap {
   };
 }
 
-function newRoom(spots = 2): LobbyRoom {
-  return createRoom({ host: HOST, title: 'Friday', featuredMod: 'faf', factions: FAF_FACTIONS, map: map(spots), simMods: [] });
+function newRoom(spots = 2, ranked = false): LobbyRoom {
+  return createRoom({ host: HOST, title: 'Friday', featuredMod: 'faf', factions: FAF_FACTIONS, map: map(spots), simMods: [], ranked });
 }
 
 function filesReady(room: LobbyRoom, ...ids: number[]): LobbyRoom {
@@ -200,7 +200,7 @@ describe('lobby room', () => {
   });
 
   it('starts as the host left off', () => {
-    const memory = { options: { Share: 'FullShare' }, autoTeams: 'pvsi' as const, faction: 'aeon', color: 7 };
+    const memory = { options: { Share: 'FullShare', Unranked: 'No' }, autoTeams: 'pvsi' as const, faction: 'aeon', color: 7 };
     const room = createRoom({ host: HOST, title: 'Friday', featuredMod: 'faf', factions: FAF_FACTIONS, map: map(2), simMods: [], memory });
     assert.equal(room.options.Share, 'FullShare');
     assert.equal(room.options.Unranked, 'Yes');
@@ -266,11 +266,25 @@ describe('lobby room', () => {
     assert.equal(slot.occupant?.kind, 'ai');
   });
 
-  it('always plays unrated and does not let the host change that', () => {
+  it('defaults to unrated and locks the choice when the room opens', () => {
     const room = newRoom();
     assert.equal(room.options.Unranked, 'Yes');
     assert.equal(applyAction(room, 1, { type: 'setOption', key: 'Unranked', value: 'No' }), room);
     assert.equal(applyAction(room, 1, { type: 'setOption', key: 'Unranked', value: null }), room);
+  });
+
+  it('keeps ranked mode through resets, conflicting presets and changes of map', () => {
+    const room = newRoom(2, true);
+    assert.equal(room.options.Unranked, 'No');
+    assert.equal(applyAction(room, 1, { type: 'setOption', key: 'Unranked', value: 'Yes' }), room);
+    const preset = presetOf(room, 'p', 'Friday');
+    assert.deepEqual(preset.options, {});
+    const loaded = applyPreset(room, { ...preset, options: { Unranked: 'Yes', RandomMap: 'All', UnitCap: '500' } }, [], []);
+    assert.deepEqual(loaded.options, { Unranked: 'No', RandomMap: 'Off', UnitCap: '500' });
+    const moved = setMap(loaded, map(2, 'other.v0001'), ['Unranked', 'RandomMap']);
+    assert.deepEqual(moved.options, loaded.options);
+    assert.deepEqual(applyAction(moved, 1, { type: 'resetOptions', part: 'options' }).options, room.options);
+    assert.deepEqual(applyAction(moved, 1, { type: 'resetOptions' }).options, room.options);
   });
 
   it('numbers the factions of the featured mod and keeps a seat to those the map allows on its position', () => {
@@ -548,7 +562,7 @@ describe('lobby messages', () => {
 });
 
 describe('what the server hears', () => {
-  it('describes the room the way the game lobby does and always asks for an unrated game', () => {
+  it('describes the room the way the game lobby does and asks for an unrated game by default', () => {
     const room = applyAction(addMember(newRoom(), GUEST), 1, { type: 'setTeam', spot: 2, team: 3 });
     const messages = roomMessages(room);
     assert.ok(messages.some(({ command, args }) => command === 'GameOption' && args[0] === 'Unranked' && args[1] === 'Yes'));
@@ -620,6 +634,7 @@ const LAUNCH_CATALOG: LaunchCatalog = {
 
 /** Two launchers on one table: their messages go through a queue that `flush` empties. */
 class SessionTable {
+  ranked = false;
   readonly queue: { from: number; to: number; text: string }[] = [];
   readonly launched: number[] = [];
   readonly closedGames: number[] = [];
@@ -652,6 +667,7 @@ class SessionTable {
       selfId: self.id,
       selfLogin: self.login,
       hostLogin,
+      ranked: this.ranked,
       adapter,
       sendToServer: ({ command, args }) => this.server.push(`${command} ${args.join(' ')}`),
       memberInfo: (id) => [HOST, GUEST, THIRD].find((member) => member.id === id)!,
@@ -686,9 +702,10 @@ class SessionTable {
 }
 
 describe('lobby session', () => {
-  async function table(): Promise<{ desk: SessionTable; host: TfafLobbySession; guest: TfafLobbySession; flush: () => Promise<void> }> {
+  async function table(ranked = false): Promise<{ desk: SessionTable; host: TfafLobbySession; guest: TfafLobbySession; flush: () => Promise<void> }> {
     const desk = new SessionTable();
-    const host = desk.session(HOST, 'alpha', newRoom());
+    desk.ranked = ranked;
+    const host = desk.session(HOST, 'alpha', newRoom(2, ranked));
     const guest = desk.session(GUEST, 'alpha', null);
     const logins: Record<number, string> = { 1: 'alpha', 2: 'beta' };
     const flush = async (): Promise<void> => {
@@ -735,6 +752,44 @@ describe('lobby session', () => {
     const { desk } = await table();
     assert.ok(desk.server.includes('GameOption Unranked Yes'));
     assert.ok(desk.server.some((message) => message.startsWith('PlayerOption 2 Army')));
+  });
+
+  it('reports the same ranked mode to the guest, both games and the server at opening and launch', async () => {
+    const { desk, host, guest, flush } = await table(true);
+    try {
+      assert.equal(guest.currentRoom?.options.Unranked, 'No');
+      await guest.act({ type: 'setReady', ready: true });
+      await flush();
+      await host.start();
+      await flush();
+      assert.deepEqual(desk.launches.map((launch) => launch.options.Unranked), ['No', 'No']);
+      assert.deepEqual(desk.server.filter((line) => line.startsWith('GameOption Unranked ')), ['GameOption Unranked No', 'GameOption Unranked No']);
+    } finally {
+      host.close();
+      guest.close();
+    }
+  });
+
+  it('leaves with an explanation if the room differs from the announced rating mode', () => {
+    const desk = new SessionTable();
+    const guest = desk.session(GUEST, 'alpha', null);
+    guest.onLobbyMessage(1, 'alpha', serializeLobbyMessage({ t: 'room', room: addMember(newRoom(2, true), GUEST) }));
+    assert.equal(guest.currentRoom, null);
+    assert.deepEqual(desk.left, [2]);
+    assert.ok(desk.leaveReason);
+    guest.close();
+  });
+
+  it('refuses a match that switches the announced rating mode, even with a valid digest', () => {
+    const desk = new SessionTable();
+    const guest = desk.session(GUEST, 'alpha', null);
+    const room = addMember(newRoom(2, true), GUEST);
+    guest.onLobbyMessage(1, 'alpha', serializeLobbyMessage({ t: 'room', room: addMember(newRoom(), GUEST) }));
+    guest.onLobbyMessage(1, 'alpha', serializeLobbyMessage({ t: 'start', id: 7, launch: resolveLaunch(room, LAUNCH_CATALOG) }));
+    assert.deepEqual(desk.launched, []);
+    assert.equal(desk.refused.length, 1);
+    assert.deepEqual(parseLobbyMessage(desk.queue.at(-1)!.text), { t: 'startFailed', id: 7 });
+    guest.close();
   });
 
   it('lets a player follow the new map and report back', async () => {
@@ -911,7 +966,7 @@ describe('lobby session', () => {
     await flush();
     await host.act({ type: 'kick', playerId: 2, reason: 'AFK' });
     await flush();
-    assert.equal(desk.leaveReason, 'AFK');
+    assert.match(desk.leaveReason ?? '', /AFK/);
   });
 
   it('remembers the lobby of a game that starts', async () => {

@@ -466,7 +466,7 @@ export function parseHostGameOptions(input: unknown): HostGameOptions {
     throw new InvalidInputError(t('main.validation.invalidRequest'));
   }
   const lobbyMode = raw.lobbyMode;
-  if (lobbyMode !== 'faf' && lobbyMode !== 'tfaf') {
+  if ((lobbyMode !== 'faf' && lobbyMode !== 'tfaf') || typeof raw.tfafRanked !== 'boolean') {
     throw new InvalidInputError(t('main.validation.invalidRequest'));
   }
   // The room reads the files of the featured mods it plays (gamePackages.ts); it knows no others.
@@ -485,6 +485,7 @@ export function parseHostGameOptions(input: unknown): HostGameOptions {
     enforceRatingRange: raw.enforceRatingRange,
     modIsolation: raw.modIsolation,
     lobbyMode,
+    tfafRanked: lobbyMode === 'tfaf' && raw.tfafRanked,
   };
 }
 

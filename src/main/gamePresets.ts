@@ -58,6 +58,7 @@ export function parseHostGameDraft(input: unknown): HostGameDraft | null {
   const modIsolation = raw.modIsolation ?? false;
   // So do those saved before the choice of the lobby: the game's own one.
   const lobbyMode = raw.lobbyMode ?? 'faf';
+  const tfafRanked = raw.tfafRanked === undefined ? false : raw.tfafRanked;
   if (
     !isText(title, HOST_GAME_LIMITS.titleMaxLength) ||
     !isText(password, HOST_GAME_LIMITS.passwordMaxLength) ||
@@ -68,6 +69,7 @@ export function parseHostGameDraft(input: unknown): HostGameDraft | null {
     typeof enforceRatingRange !== 'boolean' ||
     typeof modIsolation !== 'boolean' ||
     (lobbyMode !== 'faf' && lobbyMode !== 'tfaf') ||
+    typeof tfafRanked !== 'boolean' ||
     modUids === null ||
     ratingMin === undefined ||
     ratingMax === undefined
@@ -86,6 +88,7 @@ export function parseHostGameDraft(input: unknown): HostGameDraft | null {
     enforceRatingRange,
     modIsolation,
     lobbyMode,
+    tfafRanked,
   };
 }
 

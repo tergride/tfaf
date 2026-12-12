@@ -74,7 +74,7 @@ export const games: Messages['games'] = {
     friend: 'friend',
     mods: 'Game mods',
     tfafLobby: 'TFAF lobby',
-    tfafLobbyHint: 'The lobby opens in the launcher, and the game starts for all players at once. Rating is off.',
+    tfafLobbyHint: 'The lobby opens in the launcher and shows whether the host enabled ranked mode. The game starts for everyone at once.',
     join: 'Join',
   },
   friends: {

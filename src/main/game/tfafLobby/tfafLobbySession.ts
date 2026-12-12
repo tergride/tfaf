@@ -47,6 +47,8 @@ export interface TfafLobbySessionDependencies {
   selfLogin: string;
   /** Only this player's rooms and orders count. */
   hostLogin: string;
+  /** The rating mode agreed on before joining, fixed for the lifetime of the room. */
+  ranked: boolean;
   adapter: LobbyAdapter;
   sendToServer(message: GameMessage): void;
   /** Who a player is, from the lobby server's list. */
@@ -73,12 +75,12 @@ export interface TfafLobbySessionDependencies {
   resolveLaunch(room: LobbyRoom): Promise<LobbyLaunch>;
   /** Starts the game of this room for the match the host settled. */
   launchGame(room: LobbyRoom, launch: LobbyLaunch): Promise<void>;
-  /** Host: a start the launcher could not settle, with why. */
+  /** Why the launcher could not prepare or accept the match. */
   onStartRefused(error: unknown): void;
   /** Closes the game of an abandoned start. */
   closeGame(): void;
-  /** Leaves the room for good: the host removed us, saying why or not. */
-  leave(reason: string | null): void;
+  /** Leaves the room and tells the local player why. */
+  leave(message: string): void;
   filesReport(): GameFilesReport | null;
   mapPreview(folderName: string): { small: string; large: string } | null;
   onChange(): void;
@@ -431,6 +433,7 @@ export class TfafLobbySession {
   }
 
   private onHostMessage(message: LobbyWireMessage): void {
+    const unranked = this.deps.ranked ? 'No' : 'Yes';
     switch (message.t) {
       case 'done':
         if (message.id === this.awaitedAct) {
@@ -440,6 +443,10 @@ export class TfafLobbySession {
         break;
       case 'room':
         if (this.room === null || message.room.revision > this.room.revision) {
+          if (message.room.options.Unranked !== unranked) {
+            this.deps.leave(t('main.tfafLobby.ratingMismatch'));
+            return;
+          }
           const previous = this.room;
           this.room = message.room;
           this.filesFollow(previous, message.room);
@@ -456,6 +463,11 @@ export class TfafLobbySession {
       case 'start':
         // A match that does not add up to its own digest was changed on the way.
         if (this.startId === null && launchDigest(message.launch) === message.launch.digest) {
+          if (message.launch.options.Unranked !== unranked) {
+            this.deps.onStartRefused(new Error(t('main.tfafLobby.ratingMismatch')));
+            this.toHost({ t: 'startFailed', id: message.id });
+            return;
+          }
           this.lastAbort = null;
           this.beginGame(message.id, message.launch);
         }
@@ -474,7 +486,7 @@ export class TfafLobbySession {
         }
         break;
       case 'kicked':
-        this.deps.leave(message.reason);
+        this.deps.leave(message.reason ? t('main.tfafLobby.kickedWithReason', { reason: message.reason }) : t('main.tfafLobby.kicked'));
         break;
       default:
         this.deps.log(`the host sent what only a player sends: ${message.t}`);

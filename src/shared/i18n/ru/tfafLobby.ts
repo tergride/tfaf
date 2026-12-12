@@ -2,6 +2,7 @@
 export const tfafLobby = {
   badges: {
     unrated: 'Без рейтинга',
+    rankedHint: 'FAF учтёт результат, если карта, моды и настройки матча соответствуют правилам рейтинга.',
     tfafOnly: 'Только TFAF',
   },
   waitingForRoom: 'Подключение к хосту…',

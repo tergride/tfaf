@@ -39,6 +39,7 @@ export interface NewRoom {
   factions: string[];
   map: LobbyMap;
   simMods: LobbySimMod[];
+  ranked?: boolean;
   memory?: RoomMemory;
 }
 
@@ -106,7 +107,7 @@ function memberOf(info: NewMember, hostId: number): LobbyMember {
   return { games: null, mean: null, deviation: null, ...info, ready: info.id === hostId, files: 'preparing', connected: [] };
 }
 
-export function createRoom({ host, title, featuredMod, factions, map, simMods, memory }: NewRoom): LobbyRoom {
+export function createRoom({ host, title, featuredMod, factions, map, simMods, ranked = false, memory }: NewRoom): LobbyRoom {
   const slots = slotsFor(map, factions);
   const spot = slots[0]?.spot ?? null;
   const remembered = memory?.faction ? factionNumber(factions, memory.faction) : null;
@@ -121,7 +122,7 @@ export function createRoom({ host, title, featuredMod, factions, map, simMods, m
     map,
     simMods,
     modIsolation: true,
-    options: { ...memory?.options, ...LOCKED_LOBBY_OPTIONS },
+    options: { ...memory?.options, Unranked: ranked ? 'No' : 'Yes', RandomMap: 'Off' },
     restrictions: [],
     rules: '',
     autoTeams: memory?.autoTeams ?? 'none',
@@ -204,7 +205,7 @@ export function setMap(room: LobbyRoom, map: LobbyMap, staleOptions: readonly st
       slots = seat(slots, spot, slot.occupant!, slot);
     }
   }
-  const options = Object.fromEntries(Object.entries(room.options).filter(([key]) => !staleOptions.includes(key)));
+  const options = Object.fromEntries(Object.entries(room.options).filter(([key]) => LOCKED_LOBBY_OPTIONS.has(key) || !staleOptions.includes(key)));
   return revised(room, { map, slots, observers, options, manualTeams: [], members: notReady(room) });
 }
 
@@ -271,7 +272,7 @@ function observe(room: LobbyRoom, playerId: number): LobbyRoom {
 }
 
 function setOption(room: LobbyRoom, key: string, value: LobbyOptionValue | null): LobbyRoom {
-  if (Object.hasOwn(LOCKED_LOBBY_OPTIONS, key)) {
+  if (LOCKED_LOBBY_OPTIONS.has(key)) {
     return room;
   }
   const options = { ...room.options };
@@ -450,16 +451,21 @@ function closeSpot(room: LobbyRoom, spot: number, closed: boolean, spawnMex: boo
   return slot && slot.occupant === null && (slot.closed !== closed || slot.spawnMex !== mex) ? withSlot(room, spot, { closed, spawnMex: mex }) : room;
 }
 
+/** A reset keeps the room's locked options. Loading a preset also keeps the current map's options. */
+function keptOptions(room: LobbyRoom, mapOptions: readonly string[] = []): LobbyRoom['options'] {
+  return Object.fromEntries(Object.entries(room.options).filter(([key]) => LOCKED_LOBBY_OPTIONS.has(key) || mapOptions.includes(key)));
+}
+
 /** A reset of any part asks everyone to look again, like a new map. */
 function resetOptions(room: LobbyRoom, part: LobbyResetPart | undefined): LobbyRoom {
   const members = unready(room);
   switch (part) {
     case 'options':
-      return revised(room, { options: { ...LOCKED_LOBBY_OPTIONS }, members });
+      return revised(room, { options: keptOptions(room), members });
     case 'restrictions':
       return revised(room, { restrictions: [], members });
     default:
-      return revised(room, { options: { ...LOCKED_LOBBY_OPTIONS }, restrictions: [], autoTeams: 'none', manualTeams: [], members });
+      return revised(room, { options: keptOptions(room), restrictions: [], autoTeams: 'none', manualTeams: [], members });
   }
 }
 
@@ -551,15 +557,14 @@ export function applyAction(room: LobbyRoom, actorId: number, action: LobbyActio
 
 /** The game settings of the room. `mapOptions` are the options of its map, which mean nothing on another one. */
 export function presetOf(room: LobbyRoom, id: string, name: string, mapOptions: readonly string[] = []): LobbyPreset {
-  const options = Object.fromEntries(Object.entries(room.options).filter(([key]) => !Object.hasOwn(LOCKED_LOBBY_OPTIONS, key) && !mapOptions.includes(key)));
+  const options = Object.fromEntries(Object.entries(room.options).filter(([key]) => !LOCKED_LOBBY_OPTIONS.has(key) && !mapOptions.includes(key)));
   return { id, name, simMods: room.simMods, options, restrictions: room.restrictions };
 }
 
 /** Gives the room saved game settings; the map, its options and everything about the positions stay as they are. */
 export function applyPreset(room: LobbyRoom, preset: LobbyPreset, simMods: LobbySimMod[], mapOptions: readonly string[]): LobbyRoom {
-  const ownOptions = Object.fromEntries(Object.entries(room.options).filter(([key]) => mapOptions.includes(key)));
   return revised(setMods(room, simMods), {
-    options: { ...preset.options, ...ownOptions, ...LOCKED_LOBBY_OPTIONS },
+    options: { ...preset.options, ...keptOptions(room, mapOptions) },
     restrictions: preset.restrictions,
   });
 }

@@ -43,6 +43,7 @@ export function createHostGameSchema() {
     enforceRatingRange: z.boolean(),
     modIsolation: z.boolean(),
     lobbyMode: z.enum(['faf', 'tfaf']),
+    tfafRanked: z.boolean(),
   });
 }
 
@@ -71,6 +72,7 @@ export const EMPTY_DRAFT: HostGameDraft = {
   enforceRatingRange: false,
   modIsolation: false,
   lobbyMode: 'faf',
+  tfafRanked: false,
 };
 
 const LEGACY_STORAGE_KEY = 'tfaf.createGame.lastOptions';

@@ -33,7 +33,7 @@ const MOD_OPTIONS_FILE = path.join('lua', 'AI', 'LobbyOptions', 'lobbyoptions.lu
 const SCENARIO_SUFFIX = '_scenario.lua';
 const MAP_OPTIONS_SUFFIX = '_options.lua';
 // Teams are chosen in the room, so the game's automatic teams stay off.
-const ROOM_OPTIONS = new Set(['AutoTeams', ...Object.keys(LOCKED_LOBBY_OPTIONS)]);
+const ROOM_OPTIONS = new Set(['AutoTeams', ...LOCKED_LOBBY_OPTIONS]);
 
 function optionValue(value: LuaValue): LobbyOptionValue | null {
   return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? value : null;

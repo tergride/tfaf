@@ -74,6 +74,7 @@ import {
   type FeatureAnnouncement,
   featureName,
   hasFeature,
+  type LobbyFeatureId,
   supportsFeature,
 } from './lobbyFeatures.ts';
 import { LobbyFiles, type LobbyFilesUpdate } from './lobbyFiles.ts';
@@ -468,6 +469,7 @@ export class GameRunner {
         ),
         map,
         simMods,
+        ranked: options.tfafRanked,
         memory: await this.roomMemory(options.featuredMod),
       });
       const details = gameDetails(this.deps.maps, options.featuredMod, mapFolderName, prepared.localFiles);
@@ -726,7 +728,12 @@ export class GameRunner {
     this.gameInLobby = false;
     this.gameLaunched = false;
     this.fileChecks = new GameFileChecks({ playerId: self.id, login: self.login, fingerprint: prepared.fingerprint }, prepared.localFiles.mods);
-    this.featureChecks = new LobbyFeatureChecks(announceFeatures(['launcherLobby', 'roomLaunch'], launcherVersion), setup.room !== null, setup.hostFeatures);
+    const ranked = setup.room ? setup.room.options.Unranked === 'No' : hasFeature(setup.hostFeatures, 'rankedLobby');
+    const features: LobbyFeatureId[] = ['launcherLobby', 'roomLaunch'];
+    if (ranked) {
+      features.push('rankedLobby');
+    }
+    this.featureChecks = new LobbyFeatureChecks(announceFeatures(features, launcherVersion), setup.room !== null, setup.hostFeatures);
     this.lobbyPassword = setup.passwordProtected;
     try {
       const adapter = await online.startForLobby(prepared.fingerprint, this.featureChecks.own, {
@@ -739,6 +746,7 @@ export class GameRunner {
           selfId: self.id,
           selfLogin: self.login,
           hostLogin: setup.hostLogin,
+          ranked,
           adapter,
           sendToServer: ({ command, args }) => lobby.sendGameMessage(command, args),
           memberInfo: (id, login) => this.memberInfo(id, login),
@@ -764,7 +772,7 @@ export class GameRunner {
           launchGame: (room, launch) => this.launchRoom(room, launch),
           onStartRefused: (error) => this.toast('error', t('main.tfafLobby.startRefused', { error: describeError(error) })),
           closeGame: () => this.killGame(),
-          leave: (reason) => this.leaveRoom(reason),
+          leave: (message) => this.leaveRoom(message),
           filesReport: () => this.state.files,
           mapPreview: (folderName) => this.deps.maps.previewUrls(folderName),
           onChange: () => this.setState({ ...this.state, title: this.lobbySession?.currentRoom?.title ?? this.state.title }),
@@ -920,9 +928,8 @@ export class GameRunner {
     }
   }
 
-  /** The host removed us from the room. */
-  private leaveRoom(reason: string | null): void {
-    this.notice('error', reason ? t('main.tfafLobby.kickedWithReason', { reason }) : t('main.tfafLobby.kicked'));
+  private leaveRoom(message: string): void {
+    this.notice('error', message);
     this.killGame();
     this.closeRoom();
   }

@@ -99,7 +99,7 @@ const restrictedUnits = computed(() => (room.value?.restrictions.length ?? 0) - 
 const installedModsQuery = useQuery(queries.installedMods());
 const modIcons = computed(() => new Map((installedModsQuery.data.value ?? []).map((mod) => [mod.uid, mod.iconDataUrl])));
 
-const optionsChanged = computed(() => Object.keys(room.value?.options ?? {}).some((key) => !Object.hasOwn(LOCKED_LOBBY_OPTIONS, key)));
+const optionsChanged = computed(() => Object.keys(room.value?.options ?? {}).some((key) => !LOCKED_LOBBY_OPTIONS.has(key)));
 
 async function reset(part: LobbyResetPart): Promise<void> {
   const options = part === 'options';
@@ -139,7 +139,8 @@ async function leave(): Promise<void> {
         <Button v-if="editable" variant="ghost" size="icon-xs" :aria-label="t('tfafLobby.title.change')" :data-tooltip="t('tfafLobby.title.change')" @click="editingTitle = true"><Pencil /></Button>
         <Badge v-if="featuredModName" variant="accent">{{ featuredModName }}</Badge>
         <Badge variant="accent">{{ t('tfafLobby.badges.tfafOnly') }}</Badge>
-        <Badge variant="muted">{{ t('tfafLobby.badges.unrated') }}</Badge>
+        <Badge v-if="room.options.Unranked === 'No'" variant="success" :data-tooltip="t('tfafLobby.badges.rankedHint')">{{ t('hostGame.tfafRanked') }}</Badge>
+        <Badge v-else variant="muted">{{ t('tfafLobby.badges.unrated') }}</Badge>
         <Badge v-if="quality !== null" variant="muted">{{ t('tfafLobby.quality', { percent: quality }) }}</Badge>
         <Button v-if="!starting" variant="ghost" size="sm" class="ml-auto" @click="inviting = true"><Send />{{ t('games.inviteDialog.open') }}</Button>
         <Button variant="ghost" size="sm" :class="starting && 'ml-auto'" @click="leave"><X />{{ t('tfafLobby.leave') }}</Button>

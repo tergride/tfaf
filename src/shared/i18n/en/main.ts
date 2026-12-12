@@ -311,6 +311,7 @@ export const main: Messages['main'] = {
     gameExited: 'The game closed before the match began: {error}',
     unsupportedFeaturedMod: 'The TFAF lobby does not support the featured mod {name}',
     oldTfafHost: 'The host of this game uses an outdated TFAF version that launches the match differently. You cannot join this game.',
+    ratingMismatch: 'The ranking setting differs from what the host announced before you joined the lobby.',
     roomChanged: 'The lobby changed while the launch was being prepared. Press “Start the game” again.',
     startRefused: 'The game cannot be launched: {error}',
     unsupportedGame: 'The code of the game changed and this TFAF version does not support it: {changes}. Update the launcher.',

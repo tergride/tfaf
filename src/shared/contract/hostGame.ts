@@ -26,6 +26,8 @@ export interface HostGameOptions {
    */
   modIsolation: boolean;
   lobbyMode: LobbyMode;
+  /** Allow FAF to rate this TFAF room if the match qualifies. Fixed when the room opens. */
+  tfafRanked: boolean;
 }
 
 /** Create-game form as the user left it: unlike HostGameOptions it may be incomplete or invalid. */
@@ -42,6 +44,7 @@ export interface HostGameDraft {
   enforceRatingRange: boolean;
   modIsolation: boolean;
   lobbyMode: LobbyMode;
+  tfafRanked: boolean;
 }
 
 export interface HostGamePreset {

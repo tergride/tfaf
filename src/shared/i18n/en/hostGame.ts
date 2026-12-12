@@ -27,9 +27,11 @@ export const hostGame: Messages['hostGame'] = {
     },
     tfaf: {
       title: 'TFAF lobby',
-      hint: 'The lobby opens in the launcher, and the game starts for everyone at once. TFAF players only, rating is always off.',
+      hint: 'The lobby opens in the launcher, and the game starts for everyone at once. TFAF players only.',
     },
   },
+  tfafRanked: 'Ranked mode',
+  tfafRankedHint: 'FAF will rate the match if it meets the ranking criteria. You cannot change the mode after creating the lobby.',
   tfafLobbyPassword: 'Without a password, other FAF players will still see the game, but only TFAF players can join it.',
   tfafModIsolationHint: "Always on in a TFAF lobby: at launch, every player's game mounts only the lobby's mods instead of the whole mods folder, so unrelated mods in the folder cannot cause a desync.",
   createLobby: 'Create lobby',

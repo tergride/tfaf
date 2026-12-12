@@ -82,6 +82,15 @@ describe('lobby features', () => {
 describe('lobby feature checks', () => {
   const game: FeatureAnnouncement = { version: '0.9.0', features: [...ISOLATED.features, FUTURE] };
 
+  it('requires ranked mode only for rated rooms, even between beta builds with the same release version', () => {
+    const previous = announceFeatures(['launcherLobby', 'roomLaunch'], '1.1.0-beta.2');
+    const ranked = { ...announceFeatures(['launcherLobby', 'roomLaunch', 'rankedLobby'], '1.1.0'), password: false };
+    assert.deepEqual(parseAnnouncement(serializeAnnouncement(ranked, 400)!), ranked);
+    assert.equal(checkPlayer(previous, { kind: 'tfaf', announcement: previous }).action, 'none');
+    assert.deepEqual(checkPlayer(ranked, { kind: 'tfaf', announcement: previous }), { action: 'kick', missing: [ranked.features[2]] });
+    assert.equal(checkPlayer(ranked, { kind: 'tfaf', announcement: ranked }).action, 'none');
+  });
+
   it('lets the host disconnect players without a required feature and report those without an optional one', () => {
     const isolatedOnly = { version: '0.9.0', features: [...ISOLATED.features] };
     assert.deepEqual(checkPlayer(isolatedOnly, { kind: 'tfaf', announcement: ISOLATED }), { action: 'none', missing: [] });

@@ -168,6 +168,7 @@ export class CoopService {
       enforceRatingRange: false,
       modIsolation: false,
       lobbyMode: 'faf',
+      tfafRanked: false,
     });
   }
 }

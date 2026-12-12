@@ -8,7 +8,7 @@ import { type Locale, LOCALES, type MessageKey, translate } from '../../shared/i
 import { asObject, asString } from '../api/jsonApi.ts';
 import { currentLocale, t } from '../i18n.ts';
 
-export type LobbyFeatureId = 'modIsolation' | 'launcherLobby' | 'roomLaunch';
+export type LobbyFeatureId = 'modIsolation' | 'launcherLobby' | 'roomLaunch' | 'rankedLobby';
 
 interface LobbyFeatureSpec {
   /** The first TFAF version with the feature. */
@@ -27,6 +27,8 @@ export const LOBBY_FEATURES: Readonly<Record<LobbyFeatureId, LobbyFeatureSpec>> 
   launcherLobby: { minVersion: '0.10.0', required: true, legacy: false, name: 'main.lobbyFeatures.launcherLobby' },
   // The games of a room launch the match the host's launcher settled, without the game's lobby (roomLaunchScript.ts).
   roomLaunch: { minVersion: '0.13.0', required: true, legacy: false, name: 'main.lobbyFeatures.roomLaunch' },
+  // Older launchers always show an unrated room, even when the match can affect a player's rating.
+  rankedLobby: { minVersion: '1.1.0', required: true, legacy: false, name: 'hostGame.tfafRanked' },
 };
 
 export interface AnnouncedFeature {

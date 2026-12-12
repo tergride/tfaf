@@ -1,10 +1,21 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { register } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { GamePresetStore, parseHostGameDraft, parsePresetName, parseStoredPresets } from '../src/main/gamePresets.ts';
 import type { HostGameDraft } from '../src/shared/contract.ts';
+
+// IPC validation imports the settings module, which needs Electron's app.
+const electronUrl = `data:text/javascript,${encodeURIComponent('export const app = { getPath: () => ".", getVersion: () => "0.0.0" };')}`;
+// eslint-disable-next-line @typescript-eslint/no-deprecated -- the tests' Electron stand-in loads through module.register
+register(`data:text/javascript,${encodeURIComponent(`
+  export async function resolve(specifier, context, next) {
+    return specifier === 'electron' ? { url: ${JSON.stringify(electronUrl)}, shortCircuit: true } : next(specifier, context);
+  }
+`)}`, import.meta.url);
+const { InvalidInputError, parseHostGameOptions } = await import('../src/main/validation.ts');
 
 const DRAFT: HostGameDraft = {
   title: 'Friday 2v2',
@@ -18,6 +29,7 @@ const DRAFT: HostGameDraft = {
   enforceRatingRange: false,
   modIsolation: true,
   lobbyMode: 'faf',
+  tfafRanked: false,
 };
 
 describe('host game draft parsing', () => {
@@ -29,6 +41,21 @@ describe('host game draft parsing', () => {
   it('turns mod isolation off for drafts saved before it was a setting', () => {
     const { modIsolation: _, ...older } = DRAFT;
     assert.deepEqual(parseHostGameDraft(older), { ...DRAFT, modIsolation: false });
+  });
+
+  it('keeps old TFAF drafts and presets unrated', () => {
+    const { tfafRanked: _, ...older } = DRAFT;
+    const draft = { ...older, lobbyMode: 'tfaf' };
+    const stored = parseStoredPresets({ lastDraft: draft, presets: [{ id: 'a', name: 'Friday', draft }] });
+    assert.deepEqual(stored.lastDraft, { ...draft, tfafRanked: false });
+    assert.deepEqual(stored.presets[0]?.draft, stored.lastDraft);
+  });
+
+  it('accepts ranked mode only for a TFAF lobby and checks its type on IPC', () => {
+    const options = { ...DRAFT, lobbyMode: 'tfaf', tfafRanked: true };
+    assert.equal(parseHostGameOptions(options).tfafRanked, true);
+    assert.equal(parseHostGameOptions({ ...options, lobbyMode: 'faf' }).tfafRanked, false);
+    assert.throws(() => parseHostGameOptions({ ...options, tfafRanked: 'false' }), InvalidInputError);
   });
 
   it('rejects wrong types and values over the limits', () => {
@@ -44,6 +71,7 @@ describe('host game draft parsing', () => {
       { ...DRAFT, friendsOnly: 'yes' },
       { ...DRAFT, enforceRatingRange: undefined },
       { ...DRAFT, modIsolation: 'on' },
+      { ...DRAFT, tfafRanked: 'on' },
     ]) {
       assert.equal(parseHostGameDraft(broken), null, JSON.stringify(broken));
     }
@@ -73,13 +101,14 @@ describe('game preset store', async () => {
     const store = await GamePresetStore.load(filePath);
     assert.deepEqual(store.get(), { lastDraft: null, presets: [] });
 
-    await store.saveDraft({ ...DRAFT, title: 'draft' });
+    const ranked: HostGameDraft = { ...DRAFT, title: 'draft', lobbyMode: 'tfaf', tfafRanked: true };
+    await store.saveDraft(ranked);
     const [created] = await store.save('Вечер', DRAFT);
     assert.ok(created);
 
     const reloaded = await GamePresetStore.load(filePath);
     assert.deepEqual(reloaded.get(), {
-      lastDraft: { ...DRAFT, title: 'draft' },
+      lastDraft: ranked,
       presets: [{ id: created.id, name: 'Вечер', draft: DRAFT }],
     });
   });

@@ -3,6 +3,7 @@ import type { Messages } from '../ru.ts';
 export const tfafLobby: Messages['tfafLobby'] = {
   badges: {
     unrated: 'Unrated',
+    rankedHint: 'FAF will rate the match if the map, mods, and game settings meet the ranking criteria.',
     tfafOnly: 'TFAF only',
   },
   waitingForRoom: 'Connecting to the host…',
