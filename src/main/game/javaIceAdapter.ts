@@ -48,7 +48,7 @@ export class JavaIceAdapter implements IceAdapter {
 
   async start(options: IceAdapterStartOptions, events: IceAdapterEvents): Promise<number> {
     this.events = events;
-    const { javaPath, jarPath, logbackConfigPath } = await this.runtime.ensureJavaIceAdapter();
+    const { javaPath, jarPath } = await this.runtime.ensureJavaIceAdapter();
 
     // Both ports are reserved at the same time so they cannot collide, then released for the adapter to bind.
     const rpcPort = await freePort();
@@ -57,16 +57,15 @@ export class JavaIceAdapter implements IceAdapter {
     await gpgPort.release();
 
     const args = [
-      `-Dlogback.configurationFile=${logbackConfigPath}`,
       '-Dorg.ice4j.ipv6.DISABLED=true',
       '-cp',
       jarPath,
       'com.faforever.iceadapter.IceAdapter',
-      '--id',
+      '--user-id',
       String(options.playerId),
       '--game-id',
       String(options.gameId),
-      '--login',
+      '--user-name',
       options.login,
       '--rpc-port',
       String(rpcPort.port),
@@ -165,7 +164,7 @@ export class JavaIceAdapter implements IceAdapter {
       return;
     }
     this.stopping = true;
-    this.rpc?.send('quit', []);
+    this.rpc?.notify('quit', []);
     const child = this.process;
     if (child) {
       setTimeout(() => {

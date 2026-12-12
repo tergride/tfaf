@@ -155,6 +155,7 @@ local State = {
     seconds = 0,
     launching = false,
     launched = false,
+    saveLoadingFaction = false,
     failed = false,
     group = false,
     status = false,
@@ -525,6 +526,8 @@ local function Launch()
             local faction = import('/lua/factions.lua').Factions[army.Faction]
             skin = faction and (faction.DefaultSkin or faction.Key) or skin
             import('/lua/user/prefs.lua').SetToCurrentProfile('LoadingFaction', army.Faction)
+            State.saveLoadingFaction = true
+            break
         end
     end
     import('/lua/ui/uiutil.lua').SetCurrentSkin(skin)
@@ -583,6 +586,10 @@ end
 
 local function OnLaunched()
     State.launched = true
+    -- Keep the local player's loading skin after a crash. A busy prefs file must not interrupt the launch.
+    if State.saveLoadingFaction and callable(SavePreferences) then
+        pcall(SavePreferences)
+    end
     GpgNetSend('GameState', 'Launching')
     if State.group then
         State.group:Destroy()

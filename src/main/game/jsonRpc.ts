@@ -112,6 +112,11 @@ export class JsonRpcClient {
     );
   }
 
+  /** A JSON-RPC notification has no id and expects no reply. */
+  notify(method: string, params: unknown[]): void {
+    this.write({ jsonrpc: '2.0', method, params });
+  }
+
   close(): void {
     this.socket.end();
     this.finish();

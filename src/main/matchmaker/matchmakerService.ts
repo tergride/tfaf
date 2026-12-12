@@ -48,6 +48,7 @@ export interface MatchmakerDependencies {
   lobby: Pick<
     LobbyService,
     | 'getState'
+    | 'canReconnect'
     | 'onStateChanged'
     | 'onServerMessage'
     | 'onGameChanged'
@@ -81,6 +82,8 @@ export interface MatchmakerEvents {
 
 // How long "match found", "starting" and "cancelled" stay on a queue (TeamMatchmakingService.setTimedOutMatchingStatus).
 const STATUS_MS = 60_000;
+// Incremental queue broadcasts can arrive before the full answer to matchmaker_info.
+const RESUME_WINDOW_MS = 30_000;
 const INVITE_LIFETIME_MS = 10 * 60 * 1000;
 const FOUND_PLAYERS = 20;
 const LISTED_FRIENDS = 100;
@@ -95,7 +98,8 @@ export class MatchmakerService {
   private readonly events: MatchmakerEvents;
   private readonly queues = new Map<string, QueueInfo>();
   private readonly catalog: QueueCatalog;
-  private readonly searching = new Set<string>();
+  private readonly searching = new Map<string, 'searching' | 'stopping'>();
+  private interruptedSearch: { owner: number; members: number[]; queues: string[]; expiresAt: number } | null = null;
   private readonly statuses = new Map<string, { status: MatchmakerQueueStatus; timer: NodeJS.Timeout }>();
   private party: PartyInfo | null = null;
   private partyChannel: string | null = null;
@@ -166,7 +170,7 @@ export class MatchmakerService {
     // As in the official client, a search follows the selection: a queue switched off is left, one switched on joined.
     if (this.searching.size > 0 && this.isOwner()) {
       if (!selected && this.searching.has(name)) {
-        this.deps.lobby.send({ command: 'game_matchmaking', queue_name: name, state: 'stop' });
+        this.stopQueue(name);
       } else if (selected && !this.searching.has(name) && !this.preparing && this.getState().queues.find((queue) => queue.name === name)?.fits) {
         this.prepareAndJoin([name]).catch((error: unknown) =>
           this.toast('error', t('main.matchmaker.queueJoinFailed', { error: describeError(error) })),
@@ -195,10 +199,12 @@ export class MatchmakerService {
     if (state.blocker) {
       throw new Error(state.blocker);
     }
+    this.interruptedSearch = null;
     await this.prepareAndJoin(state.queues.filter((queue) => queue.selected && queue.fits).map((queue) => queue.name));
   }
 
   stopSearch(): void {
+    this.interruptedSearch = null;
     if (this.preparing) {
       this.preparing.controller.abort();
       this.preparing = null;
@@ -207,11 +213,16 @@ export class MatchmakerService {
       if (!this.isOwner()) {
         throw new Error(t('main.matchmaker.party.ownerStopsSearch'));
       }
-      for (const name of this.searching) {
-        this.deps.lobby.send({ command: 'game_matchmaking', queue_name: name, state: 'stop' });
+      for (const name of this.searching.keys()) {
+        this.stopQueue(name);
       }
     }
     this.schedule();
+  }
+
+  private stopQueue(name: string): void {
+    this.deps.lobby.send({ command: 'game_matchmaking', queue_name: name, state: 'stop' });
+    this.searching.set(name, 'stopping');
   }
 
   async mapPool(name: string): Promise<MatchmakerMapPool> {
@@ -331,7 +342,9 @@ export class MatchmakerService {
     this.searching.clear();
     this.clearStatuses();
     this.matchQueue = null;
-    this.setParty(null);
+    if (this.interruptedSearch?.expiresAt === 0) {
+      this.interruptedSearch.expiresAt = Date.now() + RESUME_WINDOW_MS;
+    }
     // The server keeps none of this between sessions; the official client sends it on every connect.
     const prefs = this.prefs();
     lobby.send({ command: 'set_party_factions', factions: prefs.factions });
@@ -341,6 +354,15 @@ export class MatchmakerService {
   }
 
   private onDisconnected(): void {
+    const { lobby } = this.deps;
+    const self = lobby.getSelf();
+    if (!lobby.canReconnect()) {
+      this.interruptedSearch = null;
+    } else if (self && this.isOwner() && this.searching.size > 0) {
+      const queues = [...this.searching].filter(([, status]) => status === 'searching').map(([name]) => name);
+      const members = this.party?.members.map((member) => member.playerId) ?? [self.id];
+      this.interruptedSearch = queues.length ? { owner: self.id, members, queues, expiresAt: 0 } : null;
+    }
     this.preparing?.controller.abort();
     this.preparing = null;
     this.searching.clear();
@@ -348,20 +370,60 @@ export class MatchmakerService {
     this.schedule();
   }
 
+  /** Only the owner may restart an acknowledged search, once the new session reports its queues. */
+  private resumeSearch(available: QueueInfo[]): void {
+    const pending = this.interruptedSearch;
+    if (!pending || !this.connected()) {
+      return;
+    }
+    this.interruptedSearch = null;
+    const { lobby } = this.deps;
+    if (Date.now() >= pending.expiresAt || lobby.getSelf()?.id !== pending.owner || this.preparing || this.matchQueue) {
+      return;
+    }
+    const state = this.getState();
+    // FAF removes a disconnected player from the party. Never silently turn a party search into a solo search.
+    const sameParty = state.party.length === pending.members.length && state.party.every((player) => pending.members.includes(player.playerId));
+    if (!state.isOwner || !sameParty) {
+      this.notice('warning', t('main.matchmaker.partyChanged'));
+      return;
+    }
+    if (state.blocker) {
+      return;
+    }
+    const reported = new Set(available.map((entry) => entry.name));
+    const queues = state.queues.filter(({ name, selected, fits }) =>
+      pending.queues.includes(name) && reported.has(name) && selected && fits && !this.searching.has(name),
+    );
+    pending.queues = pending.queues.filter((name) => !reported.has(name));
+    if (pending.queues.length && reported.size) {
+      this.interruptedSearch = pending;
+    }
+    for (const queue of queues) {
+      lobby.send({ command: 'game_matchmaking', queue_name: queue.name, state: 'stop' });
+    }
+    for (const queue of queues) {
+      lobby.send({ command: 'game_matchmaking', queue_name: queue.name, state: 'start' });
+    }
+  }
+
   private onMessage(message: LobbyMessage): void {
     switch (message.command) {
-      case 'matchmaker_info':
-        for (const queue of parseMatchmakerInfo(message)) {
+      case 'matchmaker_info': {
+        const queues = parseMatchmakerInfo(message);
+        for (const queue of queues) {
           this.queues.set(queue.name, queue);
         }
         if ([...this.queues.keys()].some((name) => !this.catalog.has(name))) {
           void this.catalog.load();
         }
+        this.resumeSearch(queues);
         break;
+      }
       case 'search_info': {
         const search = parseSearchInfo(message);
         if (search?.searching) {
-          this.searching.add(search.queue);
+          this.searching.set(search.queue, 'searching');
           this.setStatus(search.queue, null);
         } else if (search) {
           this.searching.delete(search.queue);
@@ -394,6 +456,7 @@ export class MatchmakerService {
   }
 
   private onMatchFound(queue: string | null): void {
+    this.interruptedSearch = null;
     this.searching.clear();
     this.matchQueue = queue;
     if (queue) {
@@ -431,6 +494,7 @@ export class MatchmakerService {
     }
     const queue = this.matchQueue ?? this.catalog.byLeaderboard(launch.leaderboard)?.name ?? null;
     this.matchQueue = null;
+    this.interruptedSearch = null;
     this.searching.clear();
     if (queue) {
       this.setStatus(queue, 'launching');

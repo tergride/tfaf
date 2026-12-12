@@ -297,6 +297,7 @@ export const main: Messages['main'] = {
     closedReason: 'The lobby connection was closed: {reason}',
     connectionLost: 'Lost connection to the lobby: {reason}',
     replyTimeout: 'The lobby server did not answer in time',
+    requestRejected: 'The lobby server rejected the request',
   },
   tfafLobby: {
     notInLobby: 'You are not in a TFAF lobby',
@@ -390,6 +391,7 @@ export const main: Messages['main'] = {
     poolOutdated: 'The map pool is outdated, open it again',
     stopSearchFirst: 'Stop the match search first',
     matchCancelled: 'The server cancelled the match: not all players started the game',
+    partyChanged: 'The party changed during reconnection. Check the party and start the search again.',
     generatorFailed: 'Could not download map generator {version}: {error}',
     mapsFailed: 'Could not download {failed} of {total} maps of the {queue} queue: {maps}',
     matchFound: {

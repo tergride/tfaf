@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { copyFile, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { t } from '../i18n.ts';
@@ -11,9 +11,7 @@ import { downloadToTempFile, progressFraction } from '../vault/download.ts';
 import { pathExists } from '../vault/fsUtil.ts';
 import { installArchive } from '../vault/installer.ts';
 
-// Java components: the official Java ICE adapter and the Neroxis map generator. They are downloaded on first use
-// instead of being shipped with the launcher. The official client v2026.7.1 runs both on its own Java 25; the
-// generator needs it (class files of Java 25), the adapter 3.3.14 runs on Java 21 and later.
+// The Java ICE adapter and Neroxis map generator share one Java 25 runtime downloaded on first use.
 const JAVA_RUNTIME = {
   url: 'https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.4.1%2B1/OpenJDK25U-jre_x64_windows_hotspot_25.0.4.1_1.zip',
   sha256: '4c95451cea98556def2c54f7782933f52a26d4a36bd85e1d59f0364464828b07',
@@ -23,44 +21,16 @@ const JAVA_RUNTIME = {
 // Folders of Temurin JRE archives. Runtimes of earlier launcher versions are removed once the current one is in place.
 const JAVA_RUNTIME_DIRECTORY = /^jdk-(.+)-jre$/;
 
-const ICE_ADAPTER = {
-  url: 'https://github.com/FAForever/java-ice-adapter/releases/download/3.3.14/faf-ice-adapter-3.3.14-nojfx.jar',
-  sha256: '5d1348f57d29e51c92e5a80380e4cf0dec85f867bdc6f58d8c4e5b5fc01d8281',
-  file: 'faf-ice-adapter-3.3.14.jar',
-};
+export const ICE_ADAPTER = {
+  url: 'https://github.com/FAForever/java-ice-adapter/releases/download/3.4.2/faf-ice-adapter-3.4.2.jar',
+  sha256: 'b54b8b6fe798830ef39eb6c385eab6f430cfda0321a75412c4bf1eadfc88b19c',
+  file: 'faf-ice-adapter-3.4.2.jar',
+} as const;
 const ICE_ADAPTER_FILE = /^faf-ice-adapter-(.+)\.jar$/;
-
-// The adapter's bundled logback.xml includes a debug-window appender that loads JavaFX on the first log line, even in
-// the "-nojfx" build. The official client puts JavaFX on the classpath; we replace the logging config instead.
-const LOGBACK_CONFIG = `<?xml version="1.0" encoding="UTF-8"?>
-<configuration>
-  <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
-    <encoder>
-      <pattern>%d{HH:mm:ss.SSS} [%thread] %-5level %logger{5} - %msg%n</pattern>
-    </encoder>
-  </appender>
-  <appender name="FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
-    <file>\${LOG_DIR}/ice-adapter.log</file>
-    <rollingPolicy class="ch.qos.logback.core.rolling.TimeBasedRollingPolicy">
-      <fileNamePattern>\${LOG_DIR}/ice-adapter.%d{yyyy-MM-dd}.log</fileNamePattern>
-      <maxHistory>5</maxHistory>
-      <cleanHistoryOnStart>true</cleanHistoryOnStart>
-    </rollingPolicy>
-    <encoder>
-      <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level %m (%logger{36}:%L)%n</pattern>
-    </encoder>
-  </appender>
-  <root level="DEBUG">
-    <appender-ref ref="STDOUT"/>
-    <appender-ref ref="FILE"/>
-  </root>
-</configuration>
-`;
 
 export interface JavaIceAdapterRuntime {
   javaPath: string;
   jarPath: string;
-  logbackConfigPath: string;
 }
 
 async function sha256File(file: string): Promise<string> {
@@ -186,8 +156,6 @@ export class RuntimeComponents {
         { cancellable: true },
       );
     }
-    const logbackConfigPath = path.join(runtimeDirectory, 'ice-adapter-logback.xml');
-    await writeFile(logbackConfigPath, LOGBACK_CONFIG, 'utf8');
-    return { javaPath, jarPath, logbackConfigPath };
+    return { javaPath, jarPath };
   }
 }

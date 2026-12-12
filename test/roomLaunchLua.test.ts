@@ -59,6 +59,7 @@ function LOG() end
 function GpgNetSend(command, first, second) print(command .. ' ' .. tostring(first) .. '|' .. tostring(second)) end
 function ExitApplication() print('exit') end
 function SetPreference(key, value) preferences[key] = value end
+function SavePreferences() print('save prefs') end
 function ForkThread(body) table.insert(threads, coroutine.create(body)) end
 function WaitSeconds() coroutine.yield() end
 function GetFrame() return {} end
@@ -234,11 +235,31 @@ describe('launch of a room in the game\'s Lua', { skip: spawnSync('lua', ['-v'])
       '1000 T4 true',
       '3 180 TF',
       'sim-1 /maps/theta.v0001',
+      'save prefs',
       'GameState Launching|nil',
       'screen gone',
       'escape popped',
       'comm gone',
     ]);
+  });
+
+  it('keeps launching if saving the loading skin fails, and does not save one for an observer', async () => {
+    const busy = await play(ALONE, `
+      hostGame()
+      tick(2)
+      comm:GameLaunched()
+    `, "function SavePreferences() error('busy') end");
+    assert.ok(busy.includes('GameState Launching|nil'));
+    assert.equal(busy.at(-1), 'comm gone');
+
+    const observer = await play(LAUNCH, `
+      joinGame()
+      comm:ConnectionToHostEstablished(5, 'watcher', 1)
+      comm:DataReceived({ Type = 'TfafLaunch', SenderID = 1, Digest = 'abc123' })
+      comm:GameLaunched()
+    `);
+    assert.ok(observer.includes('launch'));
+    assert.ok(!observer.includes('save prefs'));
   });
 
   it('tells who it waits for and launches once everyone has reached everyone, keeping strangers out', async () => {

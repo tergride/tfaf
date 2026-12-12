@@ -201,6 +201,7 @@ class Harness {
   aborted = 0;
   gamePhase: 'idle' | 'running' = 'idle';
   state: LobbyState = { status: 'disconnected', error: null };
+  reconnecting = true;
   prefs: MatchmakerPrefs = { factions: ['uef', 'aeon', 'cybran', 'seraphim'], unselectedQueues: [], vetoes: [] };
   latest: MatchmakerState | null = null;
   emitted = 0;
@@ -228,6 +229,7 @@ class Harness {
       },
       lobby: {
         getState: () => this.state,
+        canReconnect: () => this.reconnecting,
         onStateChanged: (listener) => {
           this.stateListener = listener;
           return () => {};
@@ -308,8 +310,19 @@ class Harness {
   }
 
   connect(): void {
+    this.reconnecting = true;
     this.state = { status: 'connected', error: null };
     this.stateListener(this.state);
+  }
+
+  disconnect(reconnect = true): void {
+    this.reconnecting = reconnect;
+    this.state = { status: 'disconnected', error: reconnect ? 'connection lost' : null };
+    this.stateListener(this.state);
+    if (reconnect) {
+      this.state = { status: 'connecting', error: null };
+      this.stateListener(this.state);
+    }
   }
 
   server(message: LobbyMessage): void {
@@ -422,6 +435,101 @@ describe('MatchmakerService', () => {
 
     harness.service.stopSearch();
     assert.deepEqual(harness.commands().at(-1), 'game_matchmaking:ladder1v1:stop');
+  });
+
+  it('resumes confirmed queues once after reconnecting, after preferences and fresh queue info', async () => {
+    const harness = new Harness(gamePath);
+    harness.connect();
+    harness.server(QUEUES);
+    harness.server({ command: 'search_info', queue_name: 'ladder1v1', state: 'start' });
+    harness.server({ command: 'search_info', queue_name: 'tmm2v2', state: 'start' });
+    await harness.service.setQueueSelected('tmm2v2', false);
+    harness.disconnect();
+    assert.equal(harness.service.getState().searching, false);
+    harness.disconnect();
+    harness.sent.length = 0;
+    harness.connect();
+    assert.deepEqual(harness.commands(), ['set_party_factions', 'set_player_vetoes', 'matchmaker_info']);
+    harness.server(QUEUES);
+    harness.server(QUEUES);
+    assert.deepEqual(harness.commands().slice(3), ['game_matchmaking:ladder1v1:stop', 'game_matchmaking:ladder1v1:start']);
+    assert.equal(harness.service.getState().searching, false, 'wait for server confirmation');
+    harness.server({ command: 'search_info', queue_name: 'ladder1v1', state: 'start' });
+    assert.equal(harness.service.getState().searching, true);
+  });
+
+  it('resumes each queue once when a partial broadcast arrives before the full queue list', () => {
+    const harness = new Harness(gamePath);
+    harness.connect();
+    harness.server(QUEUES);
+    harness.server({ command: 'search_info', queue_name: 'ladder1v1', state: 'start' });
+    harness.server({ command: 'search_info', queue_name: 'tmm2v2', state: 'start' });
+    harness.disconnect();
+    harness.sent.length = 0;
+    harness.connect();
+    harness.server({ command: 'matchmaker_info', queues: [{ queue_name: 'tmm2v2', team_size: 2 }] });
+    harness.server({ command: 'search_info', queue_name: 'tmm2v2', state: 'start' });
+    harness.server(QUEUES);
+    assert.deepEqual(harness.commands().slice(3), [
+      'game_matchmaking:tmm2v2:stop', 'game_matchmaking:tmm2v2:start',
+      'game_matchmaking:ladder1v1:stop', 'game_matchmaking:ladder1v1:start',
+    ]);
+  });
+
+  it('does not rejoin a missing queue when it appears much later', (context) => {
+    const harness = new Harness(gamePath);
+    harness.connect();
+    harness.server(QUEUES);
+    harness.server({ command: 'search_info', queue_name: 'ladder1v1', state: 'start' });
+    harness.disconnect();
+    harness.sent.length = 0;
+    harness.connect();
+    harness.server({ command: 'matchmaker_info', queues: [{ queue_name: 'tmm2v2', team_size: 2 }] });
+    const later = Date.now() + 60_000;
+    context.mock.method(Date, 'now', () => later);
+    harness.server(QUEUES);
+    assert.deepEqual(harness.commands().slice(3), []);
+  });
+
+  it('does not resume cancelled, finished or unavailable searches, or carry them across logins', () => {
+    for (const reason of ['stop', 'match', 'logout', 'account', 'playing', 'removed', 'unselected']) {
+      const harness = new Harness(gamePath);
+      harness.connect();
+      harness.server(QUEUES);
+      harness.server({ command: 'search_info', queue_name: 'ladder1v1', state: 'start' });
+      if (reason === 'stop') harness.service.stopSearch();
+      if (reason === 'match') harness.server({ command: 'match_found', queue_name: 'ladder1v1' });
+      harness.disconnect();
+      if (reason === 'logout') harness.disconnect(false);
+      if (reason === 'account') harness.players.set(1, player(3, 'Other'));
+      if (reason === 'playing') harness.gamePhase = 'running';
+      if (reason === 'unselected') harness.prefs.unselectedQueues = ['ladder1v1'];
+      harness.sent.length = 0;
+      harness.connect();
+      harness.server(reason === 'removed' ? { command: 'matchmaker_info', queues: [] } : QUEUES);
+      assert.deepEqual(harness.commands().slice(3), [], reason);
+    }
+  });
+
+  it('only resumes a party search for the same owner with the same players', () => {
+    for (const scenario of ['owner', 'member', 'disbanded', 'new owner', 'other players']) {
+      const harness = new Harness(gamePath);
+      const party = { command: 'update_party', owner: scenario === 'member' ? 2 : 1, members: [{ player: 1 }, { player: 2 }] };
+      harness.connect();
+      harness.server(QUEUES);
+      harness.server(party);
+      harness.server({ command: 'search_info', queue_name: 'tmm2v2', state: 'start' });
+      harness.disconnect();
+      harness.sent.length = 0;
+      harness.connect();
+      if (scenario === 'new owner') party.owner = 2;
+      if (scenario === 'other players') party.members[1] = { player: 3 };
+      if (scenario !== 'disbanded') harness.server(party);
+      harness.server(QUEUES);
+      const expected = scenario === 'owner' ? ['game_matchmaking:tmm2v2:stop', 'game_matchmaking:tmm2v2:start'] : [];
+      assert.deepEqual(harness.commands().slice(3), expected, scenario);
+      if (scenario === 'disbanded') assert.match(harness.notices[0]?.text ?? '', /состав группы изменился/);
+    }
   });
 
   it('joins nothing when the search is stopped while the maps download', async () => {

@@ -63,9 +63,8 @@ export const WATCHED_CODE: readonly WatchedCode[] = [
 
 /**
  * Fingerprints checked so far, by `watchedLabel`. One list serves every featured mod: a fingerprint is either the code
- * TFAF knows or it is not. Checked: FAF 3840 (`deploy/faf` 412ec953), `deploy/fafbeta` 2f4de724 and
- * `deploy/fafdevelop` 123dfec8 of FAForever/fa, whose second fingerprints differ from FAF in local declarations and
- * `string.split` alone, and the Nomads hook of FAForever/nomads 2fd7a874.
+ * TFAF knows or it is not. Checked: FAF 3841 (`deploy/faf` 326abe93), `deploy/fafbeta` bea6e3a8 and
+ * `deploy/fafdevelop` 7eb3c719 of FAForever/fa, and the Nomads hook of FAForever/nomads 2fd7a874.
  */
 export const SUPPORTED_LAUNCH_CODE: Readonly<Record<string, readonly string[]>> = {
   'lua/multiplayer/onlineprovider.lua': ['d3a6268b59fb9aab93d1aa6ee479316e69911e6bf09fe84f1d76521c1f3c603c'],
@@ -91,7 +90,10 @@ export const SUPPORTED_LAUNCH_CODE: Readonly<Record<string, readonly string[]>> 
   'lua/ui/lobby/lobby.lua: SendArmySettingsToServer': ['b798039b0d30963aee4580b0c7b2cd7e20f8636a528740705750a25e377afaee'],
   'lua/ui/lobby/lobby.lua: ConnectToPeer': ['864915f9712ada33d6b44f686d68eff5f8eefef5f65cff084495171be3af169d'],
   'lua/ui/lobby/lobby.lua: DisconnectFromPeer': ['53aaa6eed83eabd84a21e2eaf7ada2d675235e052fb16a3be995267b26494775'],
-  'lua/ui/lobby/lobby.lua: lobbyComm.GameLaunched': ['62097fdfc5e473f7d2883875abcd407078ca34756e088aa48ab6b16f0bc9bdf6'],
+  'lua/ui/lobby/lobby.lua: lobbyComm.GameLaunched': [
+    '62097fdfc5e473f7d2883875abcd407078ca34756e088aa48ab6b16f0bc9bdf6',
+    'a55598e5c1c5bdb6b2d077375ddf7527ff64bcf330e2999d7c1ffaf377899d7b',
+  ],
   'lua/ui/lobby/lobby.lua: Launch': ['8f795a6eb4b5ba1496a8102a8dfcc52f2f657a5a8d8c5610f70069a66b65ae82'],
   'lua/ui/lobby/lobby.lua: local preGameData = {}': [
     '2ac2550af3bbd265d3ced5c65f6449b78b5cab41a724f7ed886c2ddf636e3627',

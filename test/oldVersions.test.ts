@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { RuntimeComponents } from '../src/main/game/runtimeComponents.ts';
+import { ICE_ADAPTER, RuntimeComponents } from '../src/main/game/runtimeComponents.ts';
 import { removeOldVersions } from '../src/main/oldVersions.ts';
 import type { SettingsStore } from '../src/main/settings.ts';
 import type { TaskReporter } from '../src/main/tasks.ts';
@@ -28,8 +28,8 @@ describe('old versions of downloaded components', () => {
     await mkdir(path.join(runtimeDirectory, 'jdk-21.0.12.1+1-jre', 'bin'), { recursive: true });
     await writeFile(path.join(runtimeDirectory, 'jdk-21.0.12.1+1-jre', 'bin', 'java.exe'), Buffer.alloc(300));
     await writeFile(path.join(runtimeDirectory, 'jdk-21.0.12.1+1-jre', 'release'), Buffer.alloc(20));
-    await writeFile(path.join(runtimeDirectory, 'faf-ice-adapter-3.3.14.jar'), Buffer.alloc(70));
-    await writeFile(path.join(runtimeDirectory, 'faf-ice-adapter-3.3.9.jar'), Buffer.alloc(50));
+    await writeFile(path.join(runtimeDirectory, ICE_ADAPTER.file), Buffer.alloc(70));
+    await writeFile(path.join(runtimeDirectory, 'faf-ice-adapter-3.3.14.jar'), Buffer.alloc(50));
     await writeFile(path.join(runtimeDirectory, 'ice-adapter-logback.xml'), '<configuration/>');
     const generators = path.join(runtimeDirectory, 'map_generator');
     await mkdir(generators);
@@ -47,7 +47,7 @@ describe('old versions of downloaded components', () => {
       found.sort((a, b) => a.title.localeCompare(b.title)),
       [
         { title: 'Java 21.0.12.1+1', bytes: 320 },
-        { title: 'Java ICE-адаптер 3.3.9', bytes: 50 },
+        { title: 'Java ICE-адаптер 3.3.14', bytes: 50 },
       ],
     );
   });
@@ -63,7 +63,7 @@ describe('old versions of downloaded components', () => {
     const result = await removeOldVersions([...(await runtime.oldVersions()), ...(await generator.oldVersions())]);
     assert.deepEqual(result, { freedBytes: 320 + 50 + 10 + 10, remaining: [] });
     assert.deepEqual((await readdir(runtimeDirectory)).sort(), [
-      'faf-ice-adapter-3.3.14.jar',
+      ICE_ADAPTER.file,
       'ice-adapter-logback.xml',
       'jdk-25.0.4.1+1-jre',
       'map_generator',

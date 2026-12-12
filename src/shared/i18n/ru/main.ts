@@ -302,6 +302,7 @@ export const main = {
     closedReason: 'Соединение с лобби закрыто: {reason}',
     connectionLost: 'Соединение с лобби потеряно: {reason}',
     replyTimeout: 'Лобби-сервер не ответил вовремя',
+    requestRejected: 'Лобби-сервер отклонил запрос',
   },
   /** TFAF features of a lobby game and what happens when a player's game lacks one (lobbyFeatures.ts). */
   /** The lobby inside the launcher (game/tfafLobby). */
@@ -399,6 +400,7 @@ export const main = {
     poolOutdated: 'Пул карт устарел, откройте его заново',
     stopSearchFirst: 'Сначала остановите поиск матча',
     matchCancelled: 'Сервер отменил матч: не все игроки запустили игру',
+    partyChanged: 'При переподключении состав группы изменился. Проверьте группу и запустите поиск заново.',
     generatorFailed: 'Не удалось загрузить генератор карт {version}: {error}',
     mapsFailed: 'Не удалось скачать {failed} из {total} карт очереди {queue}: {maps}',
     matchFound: {

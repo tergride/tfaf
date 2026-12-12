@@ -98,6 +98,7 @@ export class LobbyService {
     },
   });
   private previousCommand: string | null = null;
+  private needsResync = true;
   private readonly replies = new LobbyReplies();
   private readonly gameMessageListeners = new Set<GameMessageListener>();
   private readonly stateListeners = new Set<(state: LobbyState) => void>();
@@ -146,6 +147,10 @@ export class LobbyService {
 
   getState(): LobbyState {
     return this.state;
+  }
+
+  canReconnect(): boolean {
+    return this.wanted && !this.kicked;
   }
 
   /** Full list of visible games; the renderer replaces its copy with it and applies later updates on top. */
@@ -276,8 +281,13 @@ export class LobbyService {
 
   /** The avatars the server lets the signed-in player wear (`AvatarListRequest` of faf-java-commons). */
   async listAvatars(): Promise<PlayerAvatar[]> {
-    this.requireConnection().send({ command: 'avatar', action: 'list_avatar' });
-    const reply = await this.replies.wait(['avatar'], AVATAR_LIST_TIMEOUT_MS, (message) => Array.isArray(message.avatarlist));
+    const reply = await this.replies.request(
+      this.requireConnection(),
+      { command: 'avatar', action: 'list_avatar' },
+      ['avatar'],
+      AVATAR_LIST_TIMEOUT_MS,
+      (message) => Array.isArray(message.avatarlist),
+    );
     return parseAvatarList(reply);
   }
 
@@ -315,7 +325,7 @@ export class LobbyService {
   }
 
   async requestHostGame(request: HostGameRequest): Promise<GameLaunch> {
-    this.requireConnection().send({
+    const host = {
       command: 'game_host',
       title: request.title,
       mapname: request.mapName,
@@ -326,9 +336,11 @@ export class LobbyService {
       rating_min: request.ratingMin,
       rating_max: request.ratingMax,
       enforce_rating_range: request.enforceRatingRange,
-    });
+    };
     // The server reports a rejected game (bad title, unknown map) as an error notice instead of an answer.
-    const reply = await this.replies.wait(
+    const reply = await this.replies.request(
+      this.requireConnection(),
+      host,
       ['game_launch', 'notice'],
       GAME_LAUNCH_TIMEOUT_MS,
       (message) => message.command !== 'notice' || message.style === 'error',
@@ -341,8 +353,12 @@ export class LobbyService {
   }
 
   async requestJoinGame(gameId: number, password: string | null): Promise<GameLaunch> {
-    this.requireConnection().send({ command: 'game_join', uid: gameId, password });
-    const reply = await this.replies.wait(['game_launch', 'game_join_failed'], GAME_LAUNCH_TIMEOUT_MS);
+    const reply = await this.replies.request(
+      this.requireConnection(),
+      { command: 'game_join', uid: gameId, password },
+      ['game_launch', 'game_join_failed'],
+      GAME_LAUNCH_TIMEOUT_MS,
+    );
     if (reply.command === 'game_join_failed') {
       throw new Error(t('main.lobby.joinFailed', { reason: joinFailureReason(reply.reason) }));
     }
@@ -381,7 +397,7 @@ export class LobbyService {
 
   /** After sleep the socket usually only looks alive; a fresh connection is faster than waiting for the silence limit. */
   onSystemResume(): void {
-    if (this.wanted && !this.kicked) {
+    if (this.canReconnect()) {
       this.reconnect();
     }
   }
@@ -476,8 +492,8 @@ export class LobbyService {
       this.connection = connection;
       const replyTimeoutMs = this.gameActive ? GAME_REPLY_TIMEOUT_MS : undefined;
 
-      connection.send({ command: 'ask_session', user_agent: USER_AGENT, version: this.version });
-      const session = parseSessionId(await timed('session', this.replies.wait(['session'], replyTimeoutMs)));
+      const ask = { command: 'ask_session', user_agent: USER_AGENT, version: this.version };
+      const session = parseSessionId(await timed('session', this.replies.request(connection, ask, ['session'], replyTimeoutMs)));
       if (session === null) {
         throw new Error(t('main.lobby.noSession'));
       }
@@ -485,8 +501,11 @@ export class LobbyService {
         timed('uid', generateUid(session)),
         timed('token', this.auth.getAccessToken()),
       ]);
-      connection.send({ command: 'auth', token: token.value, unique_id: uniqueId, session });
-      const reply = await timed('welcome', this.replies.wait(['welcome', 'authentication_failed'], replyTimeoutMs));
+      if (attempt !== this.attempt) {
+        return;
+      }
+      const auth = { command: 'auth', token: token.value, unique_id: uniqueId, session };
+      const reply = await timed('welcome', this.replies.request(connection, auth, ['welcome', 'authentication_failed'], replyTimeoutMs));
       if (reply.command === 'authentication_failed') {
         throw new LobbyLoginError(stripHtml(asString(reply.text) ?? '') || t('main.lobby.loginRejected'));
       }
@@ -517,9 +536,19 @@ export class LobbyService {
     this.keepAlive.messageReceived();
     const previousCommand = this.previousCommand;
     this.previousCommand = message.command;
-    if (message.command === 'welcome') {
+    // The game list and welcome come from different services. Reset once, before either fills the new session.
+    if (this.needsResync && (message.command === 'welcome' || message.command === 'game_info' || message.command === 'player_info')) {
+      this.needsResync = false;
       this.friendActivity.reset();
       this.beginResync();
+    }
+    if (message.command === 'failed_message') {
+      const reason = message.message_key === 'message.invalid' ? '' : stripHtml(asString(message.message) ?? '');
+      const text = reason || t('main.lobby.requestRejected');
+      if (!this.replies.reject(message.request_id, new Error(text))) {
+        this.events.onNotice({ id: randomUUID(), style: 'error', text });
+      }
+      return;
     }
     const awaited = this.replies.deliver(message);
     if (message.command === 'game_launch' && !awaited) {
@@ -680,7 +709,7 @@ export class LobbyService {
   }
 
   private scheduleReconnect(): void {
-    if (!this.wanted || this.kicked || this.reconnectTimer) {
+    if (!this.canReconnect() || this.reconnectTimer) {
       return;
     }
     const baseMs = this.gameActive
@@ -706,6 +735,8 @@ export class LobbyService {
     this.keepAlive.stop();
     this.connection?.close();
     this.connection = null;
+    this.needsResync = true;
+    this.previousCommand = null;
     this.replies.rejectAll(new Error(t('main.lobby.closed')));
   }
 

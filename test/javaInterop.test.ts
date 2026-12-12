@@ -2,9 +2,7 @@
 // game on each side, both roles, and a reconnect after an outage on our side. The Java adapter parses every IceMsg
 // strictly, so its log must not show a message it could not read.
 //
-// After a connection attempt the Java adapter leaves out its host candidates for two minutes (and then everything but
-// relays), and on one computer only host candidates connect, so the outages come two minutes into the connection, as
-// they would mid-game. The two pairs run side by side; the whole run takes about two and a half minutes.
+// As of 3.4.1 Java offers host candidates on every attempt, so even an early outage can recover on one machine.
 //
 // Opt-in, since it needs the Java runtime the launcher downloads: set TFAF_JAVA_ICE_ADAPTER to the runtime folder
 // (C:\ProgramData\TFAF\runtime when set to 1).
@@ -18,14 +16,12 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import type { IceAdapter, IceAdapterEvents } from '../src/main/game/iceAdapter.ts';
 import { JavaIceAdapter } from '../src/main/game/javaIceAdapter.ts';
-import type { JavaIceAdapterRuntime, RuntimeComponents } from '../src/main/game/runtimeComponents.ts';
+import { ICE_ADAPTER, type JavaIceAdapterRuntime, type RuntimeComponents } from '../src/main/game/runtimeComponents.ts';
 import { TfafIceAdapter } from '../src/main/ice/tfafIceAdapter.ts';
 import { systemUdp, type UdpSocket, type UdpTransport } from '../src/main/ice/udpTransport.ts';
 import { type FakeGame, launchFakeGame } from './helpers/fakeGame.ts';
 
 const LOOPBACK = '127.0.0.1';
-// The Java adapter's window for counting connection attempts (PeerIceModule.FORCE_SRFLX_RELAY_INTERVAL), and a margin.
-const JAVA_ATTEMPT_WINDOW_MS = 2 * 60 * 1000 + 5_000;
 // Longer than the echo timeout of both adapters.
 const OUTAGE_MS = 13_000;
 
@@ -38,14 +34,13 @@ function findRuntime(setting: string | undefined): JavaIceAdapterRuntime | null 
     return null;
   }
   const entries = readdirSync(directory);
-  const jar = entries.find((name) => /^faf-ice-adapter-.*\.jar$/.test(name));
+  const jarPath = path.join(directory, ICE_ADAPTER.file);
   const jre = entries.find((name) => /^jdk-.*-jre$/.test(name));
   const java = jre ? path.join(directory, jre, 'bin', process.platform === 'win32' ? 'java.exe' : 'java') : null;
-  const logback = path.join(directory, 'ice-adapter-logback.xml');
-  if (!jar || !java || !existsSync(java) || !existsSync(logback)) {
+  if (!java || !existsSync(java) || !existsSync(jarPath)) {
     return null;
   }
-  return { javaPath: java, jarPath: path.join(directory, jar), logbackConfigPath: logback };
+  return { javaPath: java, jarPath };
 }
 
 const runtime = findRuntime(process.env.TFAF_JAVA_ICE_ADAPTER);
@@ -243,8 +238,6 @@ describe('TFAF adapter with the Java adapter', { skip: runtime ? false : 'set TF
       const ports = await connect(ours, java);
       await carries(ours.game!, ports.hostToGuest, java.game!, 20_000);
       await carries(java.game!, ports.guestToHost, ours.game!, 5_000);
-      await sleep(JAVA_ATTEMPT_WINDOW_MS);
-      await carries(ours.game!, ports.hostToGuest, java.game!, 5_000);
 
       // Our network and our lobby connection go away together for longer than the echo timeout.
       const mark = ours.logs.length;
@@ -259,7 +252,7 @@ describe('TFAF adapter with the Java adapter', { skip: runtime ? false : 'set TF
       await carries(java.game!, ports.guestToHost, ours.game!, 10_000);
       assert.ok(loggedSince(ours, mark, /no echo answers/));
       assert.ok(loggedSince(ours, mark, /the lobby server is back, offering again/));
-      assert.doesNotMatch(await javaLog(9001), /Failed to parse iceMsg/);
+      assert.doesNotMatch(await javaLog(9001), /Failed to parse the ICE message/);
     });
   });
 
@@ -274,7 +267,6 @@ describe('TFAF adapter with the Java adapter', { skip: runtime ? false : 'set TF
       await carries(ours.game!, ports.guestToHost, java.game!, 5_000);
       // Without the TFAF handshake the Java peer is known as another adapter, and nothing TFAF goes to it.
       await until(() => loggedSince(ours, 0, /no answer to the TFAF handshake/), 'the end of the handshake', 10_000);
-      await sleep(JAVA_ATTEMPT_WINDOW_MS);
 
       const mark = ours.logs.length;
       transport.blocked = true;
@@ -284,7 +276,7 @@ describe('TFAF adapter with the Java adapter', { skip: runtime ? false : 'set TF
       await carries(java.game!, ports.hostToGuest, ours.game!, 10_000);
       await carries(ours.game!, ports.guestToHost, java.game!, 10_000);
       assert.ok(loggedSince(ours, mark, /new offer received, restarting/));
-      assert.doesNotMatch(await javaLog(9002), /Failed to parse iceMsg/);
+      assert.doesNotMatch(await javaLog(9002), /Failed to parse the ICE message/);
     });
   });
 });

@@ -1,5 +1,5 @@
 // Downloads the native helpers the launcher runs into resources/native.
-// Versions and checksums are pinned to the ones the official client v2026.7.1 ships (gradle.properties in
+// Versions and checksums are pinned to the ones the official client v2026.11.2 ships (gradle.properties in
 // downlords-faf-client).
 
 import { createHash } from 'node:crypto';
