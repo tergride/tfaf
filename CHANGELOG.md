@@ -2,6 +2,34 @@
 
 <!-- Раздел на версию: заголовок с версией и датой, под ним части ru и en. -->
 
+## 1.1.0-beta.3 — 2026-12-12
+
+<!-- ru -->
+### Новое
+
+- При создании лобби TFAF хост может включить «Рейтинговый режим». Выбор сохраняется в черновике и пресетах. После создания комнаты изменить режим нельзя. Для входа в рейтинговую комнату нужна версия TFAF с поддержкой этого режима. FAF засчитает результат, если матч соответствует правилам рейтинга.
+- Официальный сетевой адаптер Java ICE обновлён до 3.4.2. После обрыва он снова пробует соединиться по локальной сети без двухминутной паузы.
+
+### Исправлено
+
+- Из лобби TFAF снова можно запустить матч на обновлённых FAF Beta Balance и FAF Develop. Игра сохраняет выбранную фракцию для экрана загрузки, даже если позже аварийно завершится.
+- После входа и переподключения список игр больше не пропадает, если сервер прислал его до подтверждения входа.
+- Если при переподключении сохранились лидер и состав группы, матчмейкер возобновляет подтверждённый поиск в выбранных очередях. Если группа распалась, лаунчер предупреждает лидера и не начинает поиск в одиночку.
+- Если сервер отклоняет запрос на создание игры или вход в неё, лаунчер сразу показывает ошибку без ожидания тайм-аута.
+
+<!-- en -->
+### New
+
+- Hosts can enable Ranked mode when creating a TFAF lobby. Drafts and presets remember the choice. The mode stays fixed once the room opens. Everyone joining a ranked room needs a TFAF version that supports it. FAF rates the match if it meets the ranking criteria.
+- The official Java ICE adapter has been updated to 3.4.2. After a disconnect, it can retry local network connections without waiting two minutes.
+
+### Fixed
+
+- TFAF lobbies can launch games again on the latest FAF Beta Balance and FAF Develop builds. The game saves your faction for the loading screen even if it crashes later.
+- The game list no longer disappears when the server sends it before confirming login or reconnection.
+- The matchmaker resumes confirmed searches in selected queues after reconnecting if the party leader and members are unchanged. If the party breaks up, the launcher warns the leader and does not start a solo search.
+- When the server rejects a request to host or join a game, the launcher shows the error immediately instead of waiting for a timeout.
+
 ## 1.1.0-beta.2 — 2026-11-21
 
 <!-- ru -->
