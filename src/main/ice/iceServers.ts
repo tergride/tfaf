@@ -38,19 +38,68 @@ export interface ResolvedIceServers {
   turn: TurnServer[];
 }
 
-async function resolveIpv4(host: string): Promise<string | null> {
-  if (net.isIPv4(host)) {
-    return host;
+const DNS_TTL_MS = 300_000;
+const DNS_TIMEOUT_MS = 1_500;
+const MAX_DNS_ENTRIES = 128;
+
+/** Share pending and successful IPv4 lookups across players and matches, never TURN credentials. */
+export class IceDnsCache {
+  private readonly hosts = new Map<string, { expires: number; result: Promise<string | null> }>();
+  private readonly lookup: (host: string) => Promise<string>;
+  private readonly timeoutMs: number;
+
+  constructor(lookup = async (host: string) => (await dns.lookup(host, { family: 4 })).address, timeoutMs = DNS_TIMEOUT_MS) {
+    this.lookup = lookup;
+    this.timeoutMs = timeoutMs;
   }
-  try {
-    return (await dns.lookup(host, { family: 4 })).address;
-  } catch {
-    return null;
+
+  resolve(host: string): Promise<string | null> {
+    if (net.isIPv4(host)) {
+      return Promise.resolve(host);
+    }
+    const key = host.toLowerCase();
+    const cached = this.hosts.get(key);
+    if (cached && cached.expires > Date.now()) {
+      return cached.result;
+    }
+    if (this.hosts.size >= MAX_DNS_ENTRIES && !cached) {
+      this.hosts.delete(this.hosts.keys().next().value!);
+    }
+    // The deadline limits candidate gathering. A later answer still helps the next attempt, unless
+    // a newer lookup has already replaced this entry.
+    const lookup = this.lookup(key).then((ip) => net.isIPv4(ip) ? ip : null, () => null);
+    const result = new Promise<string | null>((resolve) => {
+      const timeout = setTimeout(() => {
+        if (this.hosts.get(key) === entry) entry.expires = 0;
+        resolve(null);
+      }, this.timeoutMs);
+      void lookup.then((ip) => {
+        clearTimeout(timeout);
+        if (this.hosts.get(key) === entry) {
+          if (ip) {
+            entry.expires = Date.now() + DNS_TTL_MS;
+            entry.result = lookup;
+          } else {
+            this.hosts.delete(key);
+          }
+        }
+        resolve(ip);
+      });
+    });
+    const entry = { expires: Date.now() + DNS_TTL_MS, result };
+    this.hosts.set(key, entry);
+    return result;
   }
 }
 
-/** Resolves the server addresses once per game. Only UDP is supported; unresolvable servers are skipped. */
-export async function resolveIceServers(configs: IceServerConfig[], publicStunUrls: string[]): Promise<ResolvedIceServers> {
+const sharedDns = new IceDnsCache();
+
+/** Only UDP is supported. A slow or unreachable host cannot hold up the other servers indefinitely. */
+export async function resolveIceServers(
+  configs: IceServerConfig[],
+  publicStunUrls: string[],
+  dnsCache = sharedDns,
+): Promise<ResolvedIceServers> {
   const entries = [
     ...publicStunUrls.map((url) => ({ url, username: '', credential: '' })),
     ...configs.flatMap((config) =>
@@ -63,7 +112,7 @@ export async function resolveIceServers(configs: IceServerConfig[], publicStunUr
       if (!url || url.transport !== 'udp') {
         return null;
       }
-      const ip = await resolveIpv4(url.host);
+      const ip = await dnsCache.resolve(url.host);
       return ip ? { ...entry, scheme: url.scheme, address: { address: ip, port: url.port } } : null;
     }),
   );

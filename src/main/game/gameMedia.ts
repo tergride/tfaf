@@ -4,7 +4,9 @@
 
 import { link, mkdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { extractZip, readZipEntries, resolveEntryPath, type ZipEntry } from '../vault/zip.ts';
+import { fileCrc32 } from '../vault/integrity.ts';
+import { extractZip, readZipEntries, resolveEntryPath, type ZipEntry, ZipError } from '../vault/zip.ts';
+import type { FileHashCache } from './fileHashCache.ts';
 
 const MEDIA_FOLDERS = ['movies/', 'sounds/'];
 
@@ -13,30 +15,50 @@ export async function readMediaEntries(archive: string): Promise<ZipEntry[]> {
   let entries: ZipEntry[];
   try {
     entries = await readZipEntries(archive);
-  } catch {
-    return [];
+  } catch (error) {
+    // An I/O error must not be cached as an archive with no media.
+    if (error instanceof ZipError) return [];
+    throw error;
   }
   return entries.filter(
     (entry) => !entry.isDirectory && MEDIA_FOLDERS.some((folder) => entry.name.toLowerCase().startsWith(folder)),
   );
 }
 
-async function sizeOf(file: string): Promise<number | null> {
+interface MediaCheck {
+  hashes?: FileHashCache;
+  verify?: boolean;
+  signal?: AbortSignal;
+}
+
+async function matchesMedia(file: string, entry: ZipEntry, { hashes, verify, signal }: MediaCheck): Promise<boolean> {
   try {
-    return (await stat(file)).size;
-  } catch {
-    return null;
+    const info = await stat(file);
+    if (info.size !== entry.uncompressedSize) return false;
+    if (!verify && hashes?.mediaVerified(file, info, entry.crc32)) return true;
+    if ((await fileCrc32(file, signal)) !== entry.crc32) return false;
+    hashes?.rememberMedia(file, info, entry.crc32);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
   }
 }
 
-/** Entries whose unpacked copy under `root` is missing or has another size; all of them when the archive changed. */
-export async function staleMediaEntries(entries: ZipEntry[], root: string, archiveChanged: boolean): Promise<ZipEntry[]> {
+/** A replaced archive needs extraction even when the previous media have the same size. */
+export async function staleMediaEntries(
+  entries: ZipEntry[],
+  root: string,
+  archiveChanged: boolean,
+  check: MediaCheck = {},
+): Promise<ZipEntry[]> {
   if (archiveChanged) {
     return entries;
   }
   const stale: ZipEntry[] = [];
   for (const entry of entries) {
-    if ((await sizeOf(resolveEntryPath(root, entry.name))) !== entry.uncompressedSize) {
+    check.signal?.throwIfAborted();
+    if (!(await matchesMedia(resolveEntryPath(root, entry.name), entry, check))) {
       stale.push(entry);
     }
   }
@@ -62,18 +84,22 @@ export async function unpackMedia(
 ): Promise<void> {
   const toExtract = new Set<string>();
   for (const entry of entries) {
+    signal?.throwIfAborted();
     const target = resolveEntryPath(root, entry.name);
     await rm(target, { force: true });
     if (linkFrom) {
       const source = resolveEntryPath(linkFrom, entry.name);
-      if ((await sizeOf(source)) === entry.uncompressedSize) {
-        try {
+      try {
+        if (await matchesMedia(source, entry, { signal })) {
+          signal?.throwIfAborted();
           await mkdir(path.dirname(target), { recursive: true });
           await link(source, target);
           continue;
-        } catch {
-          // Without hard links, e.g. on FAT32, the file is unpacked.
         }
+      } catch (error) {
+        // The main copy is optional. A locked source or unavailable hard links still allow extraction.
+        signal?.throwIfAborted();
+        if (!(error instanceof Error) || error.name === 'AbortError' || !('code' in error)) throw error;
       }
     }
     toExtract.add(entry.name);

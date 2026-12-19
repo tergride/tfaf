@@ -258,7 +258,7 @@ const api: TfafApi = {
   },
   avatars: {
     list: () => invoke(IPC.avatarsList),
-    select: (url) => invoke(IPC.avatarsSelect, url),
+    select: (id, currentId) => invoke(IPC.avatarsSelect, id, currentId),
     getCurrent: () => invoke(IPC.avatarsGetCurrent),
     onCurrentChanged: (listener) => subscribe(IPC.avatarsCurrentChanged, listener),
   },

@@ -56,7 +56,6 @@ import {
   parseModQuery,
   parseOptionalPassword,
   parseAppFolder,
-  parseAvatarUrl,
   parseBoolean,
   parsePathField,
   parsePlayerId,
@@ -96,6 +95,7 @@ import { MAX_NOTE_LENGTH, type PlayerNotesStore } from './playerNotes.ts';
 import type { FafApi } from './api/fafApi.ts';
 import type { DiscordPresence } from './discord/discordPresence.ts';
 import { parseTurnServers } from './game/iceSession.ts';
+import { listAvatars, selectAvatar } from './players/avatars.ts';
 import type { ProfileService } from './players/profileService.ts';
 import type { ReportService } from './players/reports.ts';
 import type { LiveReplayTracker } from './replays/liveReplayTracker.ts';
@@ -420,11 +420,10 @@ export function registerIpc(services: IpcServices, getWindow: () => BrowserWindo
   handle(IPC.profileAchievements, (playerId) => services.profiles.achievements(parsePlayerId(playerId)));
   handle(IPC.profileStatistics, (playerId) => services.profiles.statistics(parsePlayerId(playerId)));
   handle(IPC.profileSearch, (query) => services.profiles.search(parsePlayerQuery(query)));
-  handle(IPC.avatarsList, async () => ({
-    available: await services.lobby.listAvatars(),
-    current: services.lobby.getSelf()?.avatar?.url ?? null,
-  }));
-  handle(IPC.avatarsSelect, (url) => services.lobby.selectAvatar(parseAvatarUrl(url)));
+  handle(IPC.avatarsList, () => listAvatars(services.api, lobby.getSelf()));
+  handle(IPC.avatarsSelect, (id, currentId) =>
+    selectAvatar(services.api, lobby.getSelf(), id === null ? { remove: parseApiId(currentId) } : { select: parseApiId(id) }),
+  );
   handle(IPC.avatarsGetCurrent, () => services.lobby.getSelf()?.avatar ?? null);
   handle(IPC.reportsList, () => services.reports.list());
   handle(IPC.reportsSubmit, (report) => services.reports.submit(parseReportInput(report)));

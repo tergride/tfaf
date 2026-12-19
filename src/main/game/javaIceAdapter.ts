@@ -4,7 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import type { GamePeer, PeerConnectionState } from '../../shared/contract.ts';
-import { describeError } from '../errors.ts';
+import { CancelledError, describeError } from '../errors.ts';
 import { t } from '../i18n.ts';
 import type { IceAdapter, IceAdapterEvents, IceAdapterStartOptions } from './iceAdapter.ts';
 import { JsonRpcClient } from './jsonRpc.ts';
@@ -29,38 +29,40 @@ function asInteger(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) ? value : null;
 }
 
-/**
- * The official faf-ice-adapter (Java, ice4j) controlled over JSON-RPC, like IceAdapterImpl of the official client.
- * Java and the adapter jar are downloaded on first use by RuntimeComponents.
- */
-export class JavaIceAdapter implements IceAdapter {
-  private readonly runtime: RuntimeComponents;
+interface AdapterCommand {
+  executable: string;
+  args: string[];
+  cwd: string;
+}
+
+/** External adapters share the FAF command line and JSON-RPC protocol. */
+export class RpcIceAdapter implements IceAdapter {
+  private readonly command: (options: IceAdapterStartOptions) => Promise<AdapterCommand>;
   private process: ChildProcess | null = null;
   private rpc: JsonRpcClient | null = null;
   private events: IceAdapterEvents | null = null;
   // The adapter reports players by id only; logins come from the lobby commands.
   private readonly peers = new Map<number, GamePeer>();
+  private readonly startup = new AbortController();
   private stopping = false;
 
-  constructor(runtime: RuntimeComponents) {
-    this.runtime = runtime;
+  constructor(command: (options: IceAdapterStartOptions) => Promise<AdapterCommand>) {
+    this.command = command;
   }
 
   async start(options: IceAdapterStartOptions, events: IceAdapterEvents): Promise<number> {
+    const { startup } = this;
+    startup.signal.throwIfAborted();
     this.events = events;
-    const { javaPath, jarPath } = await this.runtime.ensureJavaIceAdapter();
+    const { executable, args, cwd } = await this.command(options);
+    startup.signal.throwIfAborted();
 
     // Both ports are reserved at the same time so they cannot collide, then released for the adapter to bind.
     const rpcPort = await freePort();
-    const gpgPort = await freePort();
-    await rpcPort.release();
+    const gpgPort = await freePort().finally(() => rpcPort.release());
     await gpgPort.release();
 
-    const args = [
-      '-Dorg.ice4j.ipv6.DISABLED=true',
-      '-cp',
-      jarPath,
-      'com.faforever.iceadapter.IceAdapter',
+    args.push(
       '--user-id',
       String(options.playerId),
       '--game-id',
@@ -71,15 +73,17 @@ export class JavaIceAdapter implements IceAdapter {
       String(rpcPort.port),
       '--gpgnet-port',
       String(gpgPort.port),
-    ];
+    );
     if (options.forceRelay) {
-      args.push('--force-relay');
+      args.push('--force-turn-relay');
     }
 
     await mkdir(options.logsDirectory, { recursive: true });
+    startup.signal.throwIfAborted();
     const log = createWriteStream(path.join(options.logsDirectory, `ice-adapter-${options.gameId}.log`), { flags: 'a' });
-    const child = spawn(javaPath, args, {
-      cwd: path.dirname(jarPath),
+    let started = false;
+    const child = spawn(executable, args, {
+      cwd,
       env: { ...process.env, LOG_DIR: path.join(options.logsDirectory, 'iceAdapterLogs') },
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
@@ -87,11 +91,19 @@ export class JavaIceAdapter implements IceAdapter {
     this.process = child;
     child.stdout?.pipe(log, { end: false });
     child.stderr?.pipe(log, { end: false });
+    log.on('error', () => {
+      // A failed pipe pauses the child streams. Keep draining both so the adapter can still serve RPC.
+      child.stdout?.resume();
+      child.stderr?.resume();
+    });
+    child.once('close', () => log.end());
     child.once('exit', (code) => {
-      log.end();
       this.process = null;
-      if (!this.stopping) {
-        events.onExit(code === null ? t('main.ice.exitedUnknownCode') : t('main.ice.exitedWithCode', { code }));
+      const reason = code === null ? t('main.ice.exitedUnknownCode') : t('main.ice.exitedWithCode', { code });
+      if (!started) {
+        startup.abort(new Error(reason));
+      } else if (!this.stopping) {
+        events.onExit(reason);
       }
     });
     await new Promise<void>((resolve, reject) => {
@@ -105,12 +117,16 @@ export class JavaIceAdapter implements IceAdapter {
         onClose: () => {
           this.rpc = null;
         },
-      });
+      }, startup.signal);
+      startup.signal.throwIfAborted();
     } catch (error) {
+      const aborted = startup.signal.aborted;
       this.stop();
+      if (aborted) startup.signal.throwIfAborted();
       throw new Error(t('main.ice.notResponding', { error: describeError(error) }), { cause: error });
     }
 
+    started = true;
     this.rpc.send('setLobbyInitMode', [options.lobbyInitMode]);
     this.rpc.send('setIceServers', [
       options.iceServers.map((server) => ({
@@ -164,6 +180,7 @@ export class JavaIceAdapter implements IceAdapter {
       return;
     }
     this.stopping = true;
+    if (!this.rpc) this.startup.abort(new CancelledError());
     this.rpc?.notify('quit', []);
     const child = this.process;
     if (child) {
@@ -173,7 +190,7 @@ export class JavaIceAdapter implements IceAdapter {
         }
       }, QUIT_GRACE_MS);
     }
-    setTimeout(() => this.rpc?.close(), QUIT_GRACE_MS);
+    if (this.rpc) setTimeout(() => this.rpc?.close(), QUIT_GRACE_MS);
   }
 
   private addPeer(login: string, playerId: number): void {
@@ -245,5 +262,18 @@ export class JavaIceAdapter implements IceAdapter {
       default:
         console.warn(`Unknown call from the ICE adapter: ${method}`);
     }
+  }
+}
+
+export class JavaIceAdapter extends RpcIceAdapter {
+  constructor(runtime: Pick<RuntimeComponents, 'ensureJavaIceAdapter'>) {
+    super(async () => {
+      const { javaPath, jarPath } = await runtime.ensureJavaIceAdapter();
+      return {
+        executable: javaPath,
+        args: ['-Dorg.ice4j.ipv6.DISABLED=true', '-cp', jarPath, 'com.faforever.iceadapter.IceAdapter'],
+        cwd: path.dirname(jarPath),
+      };
+    });
   }
 }

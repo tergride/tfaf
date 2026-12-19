@@ -66,7 +66,7 @@ import {
   startStage,
   verifyStage,
 } from './launchPlans.ts';
-import { LaunchProgress, type StagePlan } from './launchStages.ts';
+import { LaunchProgress, type StagePlan, untilAborted } from './launchStages.ts';
 import { LobbyFeatureChecks, type PeerLauncher } from './lobbyFeatureChecks.ts';
 import {
   announceFeatures,
@@ -158,7 +158,7 @@ export class GameRunner {
   /** Persists the portable game profile before another game or launcher shutdown can proceed. */
   private gameExitWork: Promise<void> = Promise.resolve();
   private gameSpawnWork: Promise<void> = Promise.resolve();
-  private shuttingDown = false;
+  private readonly shutdownController = new AbortController();
   private killed = false;
   private desyncReported = false;
   /** The game left its lobby and started, as Forged Alliance reports with GameState Launching. */
@@ -238,7 +238,9 @@ export class GameRunner {
         deps.lobby.discardGameMessages();
       }
       this.lastGameId = null;
-      this.backgroundUpdate.run();
+      if (this.state.phase === 'idle' && !this.starting) {
+        this.backgroundUpdate.run();
+      }
     });
     deps.lobby.onGameChanged((gameId) => {
       const current = this.state.current;
@@ -1316,7 +1318,7 @@ export class GameRunner {
 
   /** Closes Forged Alliance before the launcher quits and waits a little for its cleanup to reach the server. */
   async shutdown(timeoutMs: number): Promise<void> {
-    this.shuttingDown = true;
+    this.shutdownController.abort(new CancelledError());
     this.startup?.cancel();
     this.next = null;
     await this.gameSpawnWork;
@@ -1404,7 +1406,7 @@ export class GameRunner {
       this.hosted = null;
       this.joined = null;
       this.access = null;
-      if (error instanceof CancelledError && startup.cancelled) {
+      if (error instanceof CancelledError && (startup.cancelled || this.shutdownController.signal.aborted)) {
         console.info(`Start of "${title}" cancelled`);
         this.setState({ ...IDLE, kind, title });
         return;
@@ -1509,29 +1511,39 @@ export class GameRunner {
     details: GameDetails,
     cleanup: () => void,
   ): Promise<void> {
-    if (this.shuttingDown) throw new CancelledError();
+    const { signal } = this.shutdownController;
+    signal.throwIfAborted();
     // Every game TFAF starts keeps its settings in TFAF.prefs, apart from the official client's Game.prefs.
     const prefs = await ensureOwnPrefs(this.deps.settings.get().gamePrefsPath);
     const portable = this.deps.settings.pathsStatus().portable ? await preparePortablePrefs(prefs) : null;
+    const waiting = untilAborted(signal);
     try {
-      if (this.shuttingDown) throw new CancelledError();
-      const child = spawn(path.join(binDirectory, FORGED_ALLIANCE_EXE), [...args, '/prefs', portable?.argument ?? path.basename(prefs)], {
-        cwd: binDirectory,
-        stdio: 'ignore',
-      });
-      const started = this.started(child, details);
-      child.once('exit', (code) => {
-        this.gameExitWork = started.then(async () => {
-          await this.finishPortablePrefs(portable);
-          this.onGameExit(code, logFile, cleanup);
-        }).catch((error: unknown) => {
-          console.error('Game exit cleanup failed', describeError(error));
+      signal.throwIfAborted();
+      const launch = this.deps.updater.checkLaunchExecutable(binDirectory, async () => {
+        // Shutdown can abandon a queued check. Once spawn begins it must wait for the child or a launch error.
+        waiting.dispose();
+        signal.throwIfAborted();
+        const child = spawn(path.join(binDirectory, FORGED_ALLIANCE_EXE), [...args, '/prefs', portable?.argument ?? path.basename(prefs)], {
+          cwd: binDirectory,
+          stdio: 'ignore',
         });
+        const started = this.started(child, details);
+        child.once('exit', (code) => {
+          this.gameExitWork = started.then(async () => {
+            await this.finishPortablePrefs(portable);
+            this.onGameExit(code, logFile, cleanup);
+          }).catch((error: unknown) => {
+            console.error('Game exit cleanup failed', describeError(error));
+          });
+        });
+        await started;
       });
-      await started;
+      await Promise.race([launch, waiting.promise]);
     } catch (error) {
       await portable?.cancel();
       throw error;
+    } finally {
+      waiting.dispose();
     }
   }
 

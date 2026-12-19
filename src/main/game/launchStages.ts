@@ -23,7 +23,7 @@ export function summarizeTasks(tasks: TaskProgress[]): Pick<LaunchStage, 'progre
   };
 }
 
-function untilAborted(signal: AbortSignal): { promise: Promise<never>; dispose(): void } {
+export function untilAborted(signal: AbortSignal): { promise: Promise<never>; dispose(): void } {
   let listener = (): void => {};
   const promise = new Promise<never>((_, reject) => {
     listener = () => reject(new CancelledError());

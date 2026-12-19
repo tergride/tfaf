@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { parseCoopLeaderboard, parseCoopScenarios } from '../src/main/coop/coopService.ts';
+import { FileHashCache } from '../src/main/game/fileHashCache.ts';
 import { readMediaEntries, staleMediaEntries, unpackMedia } from '../src/main/game/gameMedia.ts';
 import { buildZip } from './helpers/zipBuilder.ts';
 
@@ -146,6 +149,7 @@ describe('coop voice-overs and videos', () => {
     const notZip = path.join(directory, 'init_coop.lua');
     await writeFile(notZip, 'path = {}');
     assert.deepEqual(await readMediaEntries(notZip), []);
+    await assert.rejects(readMediaEntries(path.join(directory, 'missing.nx2')), { code: 'ENOENT' });
   });
 
   it('unpacks only missing or changed files', async () => {
@@ -164,6 +168,48 @@ describe('coop voice-overs and videos', () => {
       ['movies/A01_Intro.sfd'],
     );
     assert.equal((await staleMediaEntries(entries, root, true)).length, 2);
+  });
+
+  it('does not link an outdated main voice bank of the right size into a replay', async () => {
+    const main = path.join(directory, 'data');
+    const replay = path.join(directory, 'replaydata');
+    const entries = await readMediaEntries(archive);
+    await unpackMedia(archive, main, entries);
+    const voice = path.join('sounds', 'Voice', 'A01_VO.xwb');
+    await writeFile(path.join(main, voice), 'old audio!');
+    await unpackMedia(archive, replay, entries, { linkFrom: main });
+    assert.equal(await readFile(path.join(replay, voice), 'utf8'), 'voice bank');
+    assert.equal(await readFile(path.join(main, voice), 'utf8'), 'old audio!');
+  });
+
+  it('extracts replay media when the main voice bank is locked during its CRC check', async (context) => {
+    const main = path.join(directory, 'data');
+    const replay = path.join(directory, 'replaydata');
+    const entries = await readMediaEntries(archive);
+    await unpackMedia(archive, main, entries);
+    const voice = path.join('sounds', 'Voice', 'A01_VO.xwb');
+    const source = path.join(main, voice);
+    const cache = path.join(directory, 'hashes.json');
+    const hashes = await FileHashCache.load(cache);
+    assert.deepEqual(await staleMediaEntries(entries, main, false, { hashes }), []);
+    await hashes.save();
+    const reloaded = await FileHashCache.load(cache);
+    const createStream = fs.createReadStream;
+    const locked = context.mock.method(fs, 'createReadStream', (...args: Parameters<typeof createStream>) => {
+      if (args[0] === source) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+      return createStream(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      await unpackMedia(archive, replay, entries, { linkFrom: main });
+      assert.equal(await readFile(path.join(replay, voice), 'utf8'), 'voice bank');
+      assert.notEqual((await stat(path.join(replay, voice))).ino, (await stat(source)).ino);
+      assert.deepEqual(await staleMediaEntries(entries, main, false, { hashes: reloaded }), []);
+      await assert.rejects(staleMediaEntries(entries, main, false, { hashes: reloaded, verify: true }), { code: 'EBUSY' });
+    } finally {
+      locked.mock.restore();
+      syncBuiltinESMExports();
+    }
   });
 
   it('shares the main copies with hard links and never writes through them', async () => {

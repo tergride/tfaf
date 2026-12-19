@@ -84,6 +84,8 @@ export interface PeerContext {
   onSilent(remoteId: number): void;
   onStatus(status: GamePeer): void;
   isGameEnded(): boolean;
+  /** A launcher room can outlive the game process and still needs its connections. */
+  isSessionEnded(): boolean;
   log(message: string): void;
 }
 
@@ -104,6 +106,8 @@ const ECHO_LENGTH = 9;
 const MAX_HELLO_ATTEMPTS = 5;
 // The second copy goes a little later, so a short burst of loss does not take both.
 const DUPLICATE_DELAY_MS = 10;
+const MAX_PENDING_PACKETS = 32;
+const MAX_PACKET_AGE_MS = 500;
 const RTT_REPORT_INTERVAL_MS = 2_000;
 // Closing a socket right after a send can drop the datagram, so the old agent stays open briefly after a restart.
 const RESTART_SEND_GRACE_MS = 200;
@@ -175,6 +179,10 @@ export class PeerConnection {
   private prepared: Promise<PreparedAnswer | null> | null = null;
   private preparedTimer: NodeJS.Timeout | null = null;
   private alternatePathId: string | null = null;
+  private readonly pendingGame: { data: Buffer; at: number; bridgeSeq?: number }[] = [];
+  private bridgeDeduplicator: Deduplicator | null = null;
+  private readonly delayedCopies = new Set<NodeJS.Timeout>();
+  private lastGamePacket: { data: Buffer; at: number; timer: NodeJS.Timeout | null } | null = null;
   // Known across reconnects: whether the peer runs the TFAF adapter and what it supports.
   private tfaf: boolean | null = null;
   private remoteFeatures = 0;
@@ -220,7 +228,7 @@ export class PeerConnection {
     socket.on('error', (error) => this.log(`game socket: ${error.message}`));
   }
 
-  /** Opens the local socket for the game, preferably on the given port, and starts offering if this side offers. */
+  /** Opens the local socket for the game, preferably on the given port. */
   static async open(context: PeerContext, remoteLogin: string, remoteId: number, offer: boolean, port = 0): Promise<PeerConnection> {
     let socket: dgram.Socket;
     try {
@@ -231,13 +239,16 @@ export class PeerConnection {
       }
       socket = await bindLocal(0);
     }
-    const peer = new PeerConnection(context, remoteLogin, remoteId, offer, socket);
-    peer.log(`created, offer: ${offer}, game port ${peer.port}`);
-    peer.reportStatus();
-    if (offer) {
-      void peer.initiate();
+    return new PeerConnection(context, remoteLogin, remoteId, offer, socket);
+  }
+
+  /** Publish the peer only after the adapter has accepted the socket. */
+  start(): void {
+    this.log(`created, offer: ${this.offer}, game port ${this.port}`);
+    this.reportStatus();
+    if (this.offer) {
+      void this.initiate();
     }
-    return peer;
   }
 
   /** The peer takes TFAF messages through the lobby server and keeps the old connection while reconnecting. */
@@ -297,7 +308,7 @@ export class PeerConnection {
       return;
     }
     this.departed = false;
-    if (!this.offer || this.context.isGameEnded()) {
+    if (!this.offer || this.context.isSessionEnded()) {
       return;
     }
     const now = Date.now();
@@ -327,7 +338,7 @@ export class PeerConnection {
    * goes again at once, and a TFAF answering side asks again.
    */
   signalingRestored(): void {
-    if (this.closed || this.departed || this.context.isGameEnded()) {
+    if (this.closed || this.departed || this.context.isSessionEnded()) {
       return;
     }
     if (this.offer) {
@@ -447,6 +458,7 @@ export class PeerConnection {
     }
     this.rehost?.done(false);
     this.lobbyMessages.close();
+    this.clearGamePackets();
     this.closed = true;
     this.generation++;
     this.clearTimers();
@@ -585,6 +597,7 @@ export class PeerConnection {
     this.stats = new PeerStats();
     this.lossOutPermille = null;
     this.alternatePathId = null;
+    this.flushGamePackets(agent);
     this.statsTimer = setInterval(() => this.logStats(), this.timings.statsIntervalMs);
     this.log(`connected: ${pair.localType} ${pair.local.address}:${pair.local.port} -> ${pair.remoteType} ${pair.remote.address}:${pair.remote.port}`);
     if (this.silentSince !== null) {
@@ -610,28 +623,118 @@ export class PeerConnection {
     }
   }
 
-  private onGameData(data: Buffer): void {
-    const connected = this.state === 'connected' && this.agent !== null;
-    const agent = connected ? this.agent : this.bridge;
-    if (!agent) {
-      return;
+  /** A game can exit and start again while the launcher lobby keeps its peers. */
+  clearGamePackets(): void {
+    this.pendingGame.length = 0;
+    this.clearDuplicates();
+  }
+
+  private clearDuplicates(): void {
+    for (const timer of this.delayedCopies) {
+      clearTimeout(timer);
     }
-    this.stats.gameSent(data.length, this.duplication.enabled);
-    if (!this.duplication.enabled) {
-      agent.send(Buffer.concat([Buffer.of(DATA_PREFIX), data]));
-      return;
-    }
-    const packet = encodeDuplicated(this.outgoingSeq++, data);
-    agent.send(packet);
-    // Another path loses other packets than the first one, so the second copy goes there at once when there is one.
-    if (connected && this.alternatePathId && agent.sendVia(this.alternatePathId, packet)) {
-      return;
-    }
-    setTimeout(() => {
-      if (this.agent === agent || this.bridge === agent) {
-        agent.send(packet);
+    this.delayedCopies.clear();
+    this.lastGamePacket = null;
+  }
+
+  private flushGamePackets(agent: IceAgent): void {
+    const now = Date.now();
+    while (this.pendingGame.length) {
+      const { at, data, bridgeSeq } = this.pendingGame[0]!;
+      if (now - at <= MAX_PACKET_AGE_MS && !this.context.isGameEnded()) {
+        if (bridgeSeq === undefined) {
+          if (!agent.send(Buffer.concat([Buffer.of(DATA_PREFIX), data]))) return;
+          this.stats.gameSent(data.length);
+        } else if (agent === this.bridge && agent.activeIsRelay() === false) {
+          // A sequence number is meaningful only on the connection that first carried the packet.
+          if (!agent.send(encodeDuplicated(bridgeSeq, data))) return;
+          this.stats.duplicateSent();
+        }
       }
-    }, DUPLICATE_DELAY_MS);
+      this.pendingGame.shift();
+    }
+  }
+
+  private get duplicating(): boolean {
+    return (
+      this.state === 'connected' &&
+      !this.context.isGameEnded() &&
+      !this.context.forceRelay &&
+      this.duplication.enabled &&
+      (this.agent?.activeIsRelay() === false || this.alternatePathId !== null)
+    );
+  }
+
+  private onGameData(data: Buffer): void {
+    if (this.closed || this.departed) {
+      return;
+    }
+    const now = Date.now();
+    const agent = this.state === 'connected' ? this.agent : (this.bridgeAlive(now) ? this.bridge : null);
+    if (agent && this.pendingGame.length) {
+      this.flushGamePackets(agent);
+    }
+    if (agent && this.sendGamePacket(agent, data, now)) {
+      return;
+    }
+    if (!this.wasConnected || this.context.isGameEnded()) {
+      return;
+    }
+    let bridgeSeq: number | undefined;
+    if (!agent && this.bridge) {
+      // Silence in one direction does not mean the other is down. Keep sending immediately, and
+      // retry on recovery only when the receiver can discard a duplicate on this same direct bridge.
+      if (this.bothSupport(Feature.duplication) && !this.context.forceRelay && this.bridge.activeIsRelay() === false) {
+        const seq = this.outgoingSeq++;
+        if (this.bridge.send(encodeDuplicated(seq, data))) {
+          this.stats.gameSent(data.length);
+          bridgeSeq = seq;
+        }
+      } else if (this.sendGamePacket(this.bridge, data, now)) {
+        return;
+      }
+    }
+    if (this.pendingGame.length >= MAX_PENDING_PACKETS) {
+      this.pendingGame.shift();
+    }
+    this.pendingGame.push({ data, at: now, bridgeSeq });
+  }
+
+  private sendGamePacket(agent: IceAgent, data: Buffer, now: number): boolean {
+    // Preserve every original from the game, but do not multiply its own rapid repeats.
+    const last = this.lastGamePacket;
+    const repeated = last && now - last.at <= DUPLICATE_DELAY_MS && last.data.equals(data);
+    if (repeated && last.timer) {
+      clearTimeout(last.timer);
+      this.delayedCopies.delete(last.timer);
+    }
+    const enabled = this.duplicating;
+    const duplicate = enabled && !repeated;
+    const packet = duplicate ? encodeDuplicated(this.outgoingSeq++, data) : Buffer.concat([Buffer.of(DATA_PREFIX), data]);
+    if (!agent.send(packet)) {
+      return false;
+    }
+    this.stats.gameSent(data.length);
+    if (!enabled) {
+      return true;
+    }
+    this.lastGamePacket = { data, at: now, timer: null };
+    if (!duplicate) {
+      return true;
+    }
+    if (this.alternatePathId && agent.sendVia(this.alternatePathId, packet)) {
+      this.stats.duplicateSent();
+    } else if (agent.activeIsRelay() === false) {
+      const timer = setTimeout(() => {
+        this.delayedCopies.delete(timer);
+        if (this.agent === agent && agent.activeIsRelay() === false && agent.send(packet)) {
+          this.stats.duplicateSent();
+        }
+      }, DUPLICATE_DELAY_MS);
+      this.delayedCopies.add(timer);
+      this.lastGamePacket.timer = timer;
+    }
+    return true;
   }
 
   private onPeerData(data: Buffer, viaBridge: boolean): void {
@@ -639,6 +742,9 @@ export class PeerConnection {
     this.lastReceived = now;
     if (viaBridge) {
       this.bridgeLastReceived = now;
+      if (this.state !== 'connected' && this.bridge && this.pendingGame.length) {
+        this.flushGamePackets(this.bridge);
+      }
       if (this.state !== 'connected' && !this.bridgeBackLogged) {
         this.bridgeBackLogged = true;
         this.log(`the old path works again${this.silentSince === null ? '' : ` ${seconds(now - this.silentSince)} after it went silent`}`);
@@ -654,7 +760,8 @@ export class PeerConnection {
         if (!packet) {
           break;
         }
-        if (this.deduplicator.accept(packet.seq)) {
+        const deduplicator = viaBridge ? this.bridgeDeduplicator : this.deduplicator;
+        if (deduplicator?.accept(packet.seq)) {
           this.toGame(packet.payload);
         } else {
           this.stats.duplicateDropped();
@@ -730,11 +837,8 @@ export class PeerConnection {
       case 'pong': {
         this.lossOutPermille = message.lossPermille;
         this.updateRtt(Date.now() - message.sentAt);
-        if ((this.remoteFeatures & Feature.duplication) !== 0) {
-          const before = this.duplication.enabled;
-          if (this.duplication.update(message.lossPermille, Date.now()) !== before) {
-            this.log(`packet duplication ${before ? 'off' : 'on'}, the peer reports ${message.lossPermille / 10}% loss`);
-          }
+        if (this.bothSupport(Feature.duplication)) {
+          this.duplication.update(message.lossPermille, Date.now());
         }
         this.reportStatus();
         break;
@@ -792,6 +896,7 @@ export class PeerConnection {
       return;
     }
     this.departed = true;
+    this.clearGamePackets();
     this.log('the player left');
     if (this.state === 'connected') {
       this.logStats();
@@ -916,7 +1021,7 @@ export class PeerConnection {
     }, this.timings.pingIntervalMs);
   }
 
-  /** Moves the traffic to a better path and keeps the second best for duplicated packets. */
+  /** Only a direct path may carry an extra copy, even when the primary path needs TURN. */
   private managePaths(now: number): void {
     const agent = this.agent;
     if (!agent?.managesPaths || this.state !== 'connected') {
@@ -928,13 +1033,14 @@ export class PeerConnection {
     if (choice && agent.use(choice.id)) {
       this.log(`path ${activeId === null ? 'none' : agent.describePath(activeId)} -> ${agent.describePath(choice.id)}: ${choice.reason}`);
       this.route = agent.activeIsRelay() ? 'relay' : 'direct';
-      this.reportStatus();
+      this.flushGamePackets(agent);
     }
     const current = agent.activePathId();
     const alternate = paths
-      .filter((path) => path.id !== current && path.lastResponseAt !== null && now - path.lastResponseAt <= this.timings.pathAliveMs)
+      .filter((path) => !path.relay && path.id !== current && path.lastResponseAt !== null && now - path.lastResponseAt <= this.timings.pathAliveMs)
       .sort((a, b) => pathScore(a) - pathScore(b))[0];
     this.alternatePathId = alternate?.id ?? null;
+    this.reportStatus();
   }
 
   private startEcho(generation: number): void {
@@ -990,7 +1096,7 @@ export class PeerConnection {
     }
     this.state = 'disconnected';
     this.reportStatus();
-    if (this.closed || this.departed || this.context.isGameEnded()) {
+    if (this.closed || this.departed || this.context.isSessionEnded()) {
       return;
     }
     if (this.offer) {
@@ -1023,7 +1129,7 @@ export class PeerConnection {
     }
     this.state = 'disconnected';
     this.reportStatus();
-    if (this.closed || this.departed || this.context.isGameEnded()) {
+    if (this.closed || this.departed || this.context.isSessionEnded()) {
       return;
     }
     if (this.history.isSlow(now) && !this.slowRetryLogged) {
@@ -1123,6 +1229,7 @@ export class PeerConnection {
   private setBridge(agent: IceAgent): void {
     this.closeBridge();
     this.bridge = agent;
+    this.bridgeDeduplicator = this.deduplicator;
     this.bridgeLastReceived = 0;
     this.bridgeBackLogged = false;
     this.armBridgeTimer(this.timings.bridgeMaxMs, false);
@@ -1164,6 +1271,7 @@ export class PeerConnection {
     }
     const bridge = this.bridge;
     this.bridge = null;
+    this.bridgeDeduplicator = null;
     bridge?.close();
   }
 
@@ -1211,13 +1319,16 @@ export class PeerConnection {
       route,
       rttMs: (connected || bridged) && this.rttMs !== null ? Math.round(this.rttMs) : null,
       tfaf: this.tfaf,
-      duplication: connected && this.duplication.enabled,
+      duplication: this.duplicating,
       loss:
         connected && this.tfaf === true
           ? { out: (this.lossOutPermille ?? 0) / 10, in: this.incomingLoss.permille() / 10 }
           : null,
     };
     const last = this.lastStatus;
+    if (connected && last && last.duplication !== status.duplication) {
+      this.log(`packet duplication ${status.duplication ? 'on' : 'off'}, the peer reports ${(this.lossOutPermille ?? 0) / 10}% loss`);
+    }
     const sameNumbers =
       last?.rttMs === status.rttMs && last.loss?.out === status.loss?.out && last.loss?.in === status.loss?.in;
     if (
@@ -1244,6 +1355,7 @@ export class PeerConnection {
   }
 
   private clearTimers(): void {
+    this.clearDuplicates();
     this.clearTimer('answerTimer');
     this.clearTimer('retryTimer');
     this.clearTimer('helloTimer');

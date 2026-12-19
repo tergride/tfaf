@@ -86,9 +86,9 @@ async function listFiles(directory: string): Promise<Map<string, string>> {
   return files;
 }
 
-async function fileCrc32(file: string): Promise<number> {
+export async function fileCrc32(file: string, signal?: AbortSignal): Promise<number> {
   let value = 0;
-  for await (const chunk of createReadStream(file)) {
+  for await (const chunk of createReadStream(file, { signal })) {
     value = crc32(chunk as Buffer, value);
   }
   return value >>> 0;

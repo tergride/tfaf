@@ -89,6 +89,7 @@ const { GameRunner } = await import('../src/main/game/gameRunner.ts');
 const { recoverPortablePrefs } = await import('../src/main/game/portablePrefs.ts');
 
 interface RunnerInternals {
+  backgroundUpdate: { run(): void };
   spawnGame(bin: string, args: string[], log: string, details: GameDetails, cleanup?: () => void): Promise<void>;
   gameExitWork: Promise<void>;
   next: NextGame | null;
@@ -102,8 +103,10 @@ describe('portable prefs in the game process lifecycle', () => {
   let runner: InstanceType<typeof GameRunner>;
   let internals: RunnerInternals;
   let notices: LobbyNotice[];
+  let reconnect: () => void;
   let states: GameSessionState[];
   const originalLocalAppData = process.env.LOCALAPPDATA;
+  const updater = { checkLaunchExecutable: (_bin: string, start: () => Promise<void>) => start() };
 
   beforeEach(async () => {
     folder = await mkdtemp(path.join(os.tmpdir(), 'tfaf-runner-prefs-test-'));
@@ -121,11 +124,17 @@ describe('portable prefs in the game process lifecycle', () => {
     notices = [];
     states = [];
     runner = new GameRunner({
+      updater,
       settings: {
         get: () => ({ gamePrefsPath: canonical }),
         pathsStatus: () => ({ portable: true }),
       },
-      lobby: { onStateChanged() {}, onGameChanged() {}, getLobbyGame: () => null, setGameActive() {} },
+      lobby: {
+        onStateChanged(listener: (state: { status: 'connected' }) => void) {
+          reconnect = () => listener({ status: 'connected' });
+        },
+        onGameChanged() {}, getLobbyGame: () => null, setGameActive() {}, discardGameMessages() {},
+      },
     } as unknown as GameRunnerDependencies, {
       onState: (value: GameSessionState) => states.push(value),
       onNotice: (notice: LobbyNotice) => notices.push(notice),
@@ -170,6 +179,18 @@ describe('portable prefs in the game process lifecycle', () => {
     await updateGamePrefs(canonical, () => 'still editable');
   });
 
+  it('does not queue a background file update when the lobby reconnects during an offline game', async (context) => {
+    const update = context.mock.method(internals.backgroundUpdate, 'run', () => {});
+    await launch();
+    reconnect();
+    const duringGame = update.mock.callCount();
+    state.child!.end();
+    await internals.gameExitWork;
+    reconnect();
+    assert.equal(duringGame, 0);
+    assert.equal(update.mock.callCount(), 1);
+  });
+
   it('handles immediate exit and saves preferences before starting a rehost', async () => {
     const save = gate();
     state.mode = 'fast';
@@ -209,6 +230,58 @@ describe('portable prefs in the game process lifecycle', () => {
     await shutdown;
     assert.equal(await readFile(canonical, 'utf8'), 'saved at shutdown');
     assert.equal(closed, true);
+  });
+
+  it('shuts down while a background update holds the launch queue and never starts the queued game', async (context) => {
+    const queued = gate();
+    const update = gate();
+    const drained = gate();
+    context.mock.method(updater, 'checkLaunchExecutable', async (_bin: string, start: () => Promise<void>) => {
+      queued.release();
+      await update.wait;
+      try {
+        await start();
+      } finally {
+        drained.release();
+      }
+    });
+    const launched = launch();
+    await queued.wait;
+    const closing = runner.shutdown(25);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        Promise.all([closing, assert.rejects(launched, { name: 'CancelledError' })]),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Shutdown waited for the background update')), 2_000);
+        }),
+      ]);
+      assert.deepEqual(await readdir(system), []);
+      await assert.rejects(readFile(`${canonical}.session.json`), { code: 'ENOENT' });
+    } finally {
+      clearTimeout(timer);
+      update.release();
+      await Promise.all([closing, drained.wait]);
+    }
+    assert.equal(state.calls.length, 0);
+  });
+
+  it('waits for a child already being spawned when shutdown begins', async (context) => {
+    const spawning = gate();
+    const child = new FakeGame();
+    context.mock.method(state, 'spawn', () => {
+      spawning.release();
+      return child;
+    });
+    const launched = launch();
+    await spawning.wait;
+    const closing = runner.shutdown(25);
+    await setImmediate();
+    assert.equal(child.killed, false);
+    child.emit('spawn');
+    await Promise.all([launched, closing]);
+    assert.equal(child.killed, true);
+    assert.deepEqual(await readdir(system), []);
   });
 
   it('cancels a prepared session instead of spawning after shutdown began', async () => {

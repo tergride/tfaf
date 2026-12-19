@@ -1,7 +1,10 @@
 import type { FeaturedModInfo } from '../../shared/contract.ts';
 import type { FafApi } from '../api/fafApi.ts';
-import { asNumber, asString, resolveDocument } from '../api/jsonApi.ts';
+import { asNumber, asObject, asString, resolveDocument, type Resource } from '../api/jsonApi.ts';
 import { t } from '../i18n.ts';
+import { isFafHttpsUrl } from '../servers.ts';
+
+export const FORGED_ALLIANCE_EXE = 'ForgedAlliance.exe';
 
 export interface FeaturedModFile {
   group: string;
@@ -19,6 +22,7 @@ interface FeaturedModEntry extends FeaturedModInfo {
 }
 
 const CATALOG_TTL_MS = 30 * 60 * 1000;
+const MAX_MANIFEST_PAGES = 100;
 
 /**
  * The list of featured mods changes a few times a year, yet the lobby, the create-game dialog and every game update
@@ -96,32 +100,65 @@ export async function fetchFeaturedModFiles(
   api: FafApi,
   featuredModId: string,
   version: number | null = null,
+  signal?: AbortSignal,
 ): Promise<FeaturedModFile[]> {
-  const document = resolveDocument(
-    await api.get(`/featuredMods/${encodeURIComponent(featuredModId)}/files/${version ?? 'latest'}`, {
+  const url = `/featuredMods/${encodeURIComponent(featuredModId)}/files/${version ?? 'latest'}`;
+  const items: Resource[] = [];
+  let pages = 1;
+  let records: number | null = null;
+  for (let number = 1; number <= pages; number++) {
+    signal?.throwIfAborted();
+    const response = await api.get(url, {
       'page[size]': '10000',
-      'page[number]': '1',
-    }),
-  );
-  return document.items.flatMap((file): FeaturedModFile[] => {
+      'page[number]': String(number),
+      'page[totals]': '',
+    });
+    const document = resolveDocument(response);
+    const root = asObject(response);
+    const data = root?.data;
+    const page = asObject(asObject(root?.meta)?.page);
+    if (number === 1) pages = document.totalPages ?? 1;
+    records ??= document.totalRecords;
+    // A missing page or a row dropped by the generic resolver could hide the executable.
+    if (
+      !Array.isArray(data) || data.length !== document.items.length ||
+      !Number.isSafeInteger(pages) || pages < 1 || pages > MAX_MANIFEST_PAGES ||
+      (pages > 1 && data.length === 0) ||
+      (page?.totalPages !== undefined && page.totalPages !== pages) ||
+      (page?.totalRecords !== undefined && page.totalRecords !== records) ||
+      (number === pages && asObject(root?.links)?.next != null)
+    ) {
+      throw new Error(t('main.api.invalidResponse'));
+    }
+    items.push(...document.items);
+  }
+  if (records !== null && records !== items.length) {
+    throw new Error(t('main.api.invalidResponse'));
+  }
+  return items.map((file): FeaturedModFile => {
     const group = asString(file.group);
     const name = asString(file.name);
     const md5 = asString(file.md5);
     const url = asString(file.cacheableUrl) ?? asString(file.url);
-    const version = asNumber(file.version) ?? Number(asString(file.version));
-    if (!group || !name || !md5 || !url || !Number.isInteger(version)) {
-      return [];
+    const rawVersion = asString(file.version);
+    const version = asNumber(file.version) ?? (rawVersion && /^\d+$/.test(rawVersion) ? Number(rawVersion) : NaN);
+    // Dropping even an unnamed row could turn a manifest build into a standalone install.
+    if (
+      !group || group.trim() !== group || !name || name.trim() !== name ||
+      !md5 || !/^[a-f0-9]{32}$/i.test(md5) || !url || !isFafHttpsUrl(url) ||
+      !Number.isSafeInteger(version) || version < 0 ||
+      (name.toLowerCase() === FORGED_ALLIANCE_EXE.toLowerCase() && group !== 'bin')
+    ) {
+      throw new Error(t('main.api.invalidResponse'));
     }
-    return [
-      {
-        group,
-        name,
-        md5: md5.toLowerCase(),
-        version,
-        url,
-        hmacParameter: asString(file.hmacParameter),
-        hmacToken: asString(file.hmacToken),
-      },
-    ];
+    return {
+      group,
+      name,
+      md5: md5.toLowerCase(),
+      version,
+      url,
+      hmacParameter: asString(file.hmacParameter),
+      hmacToken: asString(file.hmacToken),
+    };
   });
 }

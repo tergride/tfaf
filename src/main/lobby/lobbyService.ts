@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { LiveGame, LobbyGame, LobbyGamesUpdate, LobbyNotice, LobbyState, PlayerAvatar } from '../../shared/contract.ts';
+import type { LiveGame, LobbyGame, LobbyGamesUpdate, LobbyNotice, LobbyState } from '../../shared/contract.ts';
 import type { FafApi } from '../api/fafApi.ts';
 import { asObject, asString } from '../api/jsonApi.ts';
 import type { AuthService } from '../auth/authService.ts';
@@ -19,7 +19,6 @@ import {
   joinFailureReason,
   type LobbyMessage,
   type LobbyPlayer,
-  parseAvatarList,
   parseGameInfo,
   parseGameLaunch,
   parsePlayer,
@@ -62,7 +61,6 @@ export type GameMessageListener = (command: string, args: unknown[]) => void;
 export type LaunchHandler = (launch: GameLaunch) => boolean;
 
 const USER_AGENT = 'tfaf-launcher';
-const AVATAR_LIST_TIMEOUT_MS = 10_000;
 const GAME_LAUNCH_TIMEOUT_MS = 60_000;
 const INITIAL_RECONNECT_DELAY_MS = 5_000;
 const MAX_RECONNECT_DELAY_MS = 60_000;
@@ -277,23 +275,6 @@ export class LobbyService {
     }
     this.notifySocial();
     this.feed.resend();
-  }
-
-  /** The avatars the server lets the signed-in player wear (`AvatarListRequest` of faf-java-commons). */
-  async listAvatars(): Promise<PlayerAvatar[]> {
-    const reply = await this.replies.request(
-      this.requireConnection(),
-      { command: 'avatar', action: 'list_avatar' },
-      ['avatar'],
-      AVATAR_LIST_TIMEOUT_MS,
-      (message) => Array.isArray(message.avatarlist),
-    );
-    return parseAvatarList(reply);
-  }
-
-  /** Null takes the avatar off; the server then sends the player's info again with the new avatar. */
-  selectAvatar(url: string | null): void {
-    this.requireConnection().send({ command: 'avatar', action: 'select', avatar: url });
   }
 
   /** Friends coming online or leaving, joining an open game or starting to play. */

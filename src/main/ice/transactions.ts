@@ -11,6 +11,8 @@ export interface Retransmission {
   attempts: number;
 }
 
+export class StunTimeoutError extends Error {}
+
 interface Pending {
   resolve(response: StunResponse): void;
   reject(error: Error): void;
@@ -41,7 +43,7 @@ export class StunTransactions {
         entry.timer = setTimeout(() => {
           if (attempt >= retransmission.attempts) {
             this.pending.delete(key);
-            reject(new Error('STUN transaction timed out'));
+            reject(new StunTimeoutError('STUN transaction timed out'));
             return;
           }
           rto = Math.min(rto * 2, retransmission.maxRtoMs);

@@ -91,7 +91,10 @@ export const main = {
     interrupted: 'Сервер файлов прервал передачу: получено {received} из {total} байт',
   },
   game: {
-    exeCorrupted: 'ForgedAlliance.exe повреждён',
+    invalidExeVersion: 'Недопустимый номер версии для ForgedAlliance.exe. Файл не изменён.',
+    exeChanged: 'Контрольная сумма ForgedAlliance.exe не совпадает с ожидаемой. Повторите проверку файлов игры.',
+    updateIncomplete: 'Обновление файлов игры не завершено. Войдите в аккаунт и повторите проверку целостности файлов.',
+    exeUnverified: 'Неизвестная сборка ForgedAlliance.exe. Войдите в аккаунт и проверьте целостность файлов игры по манифесту FAF.',
     unknownFeaturedMod: 'Неизвестный мод игры: {name}',
     gameClosed: 'Игра уже закрыта',
     cannotCancel: 'Запуск уже нельзя отменить: сервер создаёт игру',
@@ -495,6 +498,7 @@ export const main = {
     expired: 'Приглашение устарело: игра уже закрыта или началась',
   },
   profile: {
+    avatarChanged: 'Текущий аватар изменился. Откройте список аватаров заново и повторите попытку.',
     notFound: 'Игрок не найден',
     globalLeaderboard: 'Глобальный',
   },

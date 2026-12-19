@@ -90,7 +90,10 @@ export const main: Messages['main'] = {
     interrupted: 'The file server interrupted the transfer: {received} of {total} bytes received',
   },
   game: {
-    exeCorrupted: 'ForgedAlliance.exe is damaged',
+    invalidExeVersion: 'Invalid version number for ForgedAlliance.exe. The file was left unchanged.',
+    exeChanged: 'The checksum of ForgedAlliance.exe does not match the expected value. Verify the game files again.',
+    updateIncomplete: 'The game file update was interrupted. Sign in and verify the game files again.',
+    exeUnverified: 'Unknown ForgedAlliance.exe build. Sign in and verify the game files against the FAF manifest.',
     unknownFeaturedMod: 'Unknown featured mod: {name}',
     gameClosed: 'The game has already closed',
     cannotCancel: 'The start can no longer be cancelled: the server is creating the game',
@@ -485,6 +488,7 @@ export const main: Messages['main'] = {
     expired: 'The invite is no longer valid: the game has closed or started',
   },
   profile: {
+    avatarChanged: 'The current avatar changed. Reopen the avatar list and try again.',
     notFound: 'Player not found',
     globalLeaderboard: 'Global',
   },

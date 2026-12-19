@@ -46,7 +46,7 @@ import {
   xorAddressAttribute,
 } from './stun.ts';
 import { type Retransmission, type StunResponse, StunTransactions } from './transactions.ts';
-import { TurnAllocation, type TurnServer } from './turn.ts';
+import { TurnAllocation, TurnError, type TurnServer } from './turn.ts';
 import { systemUdp, type UdpSocket, type UdpTransport } from './udpTransport.ts';
 
 export interface IceAgentOptions {
@@ -309,17 +309,17 @@ export class IceAgent {
   /** Sends a datagram over the active pair; returns false while there is none. */
   send(data: Buffer): boolean {
     const pair = this.active ?? this.selected;
-    if (this.state !== 'connected' || !pair) {
+    if (this.state !== 'connected' || !pair || pair.state !== 'succeeded') {
       return false;
     }
     this.sendFrom(pair.local, pair.remoteAddress, data);
     return true;
   }
 
-  /** Sends a datagram over one of the managed paths, whichever is active. */
+  /** A duplicate may use another succeeded direct pair, never a relay. */
   sendVia(pathId: string, data: Buffer): boolean {
     const pair = this.pairs.find((candidate) => candidate.id === pathId);
-    if (this.state !== 'connected' || !pair || pair.state !== 'succeeded') {
+    if (this.state !== 'connected' || !pair || pair.state !== 'succeeded' || isRelayPair(pair)) {
       return false;
     }
     this.sendFrom(pair.local, pair.remoteAddress, data);
@@ -375,9 +375,7 @@ export class IceAgent {
     }
     this.active = pair;
     if (pair.local.kind === 'relay') {
-      pair.local.allocation
-        .bindChannel(pair.remoteAddress)
-        .catch((error: unknown) => this.log(`TURN channel: ${String(error)}`));
+      pair.local.allocation.bindChannel(pair.remoteAddress).catch((error: unknown) => this.logTurnError(error));
     }
     return true;
   }
@@ -485,7 +483,7 @@ export class IceAgent {
       this.log(`TURN ${addressKey(server.address)}: relayed ${addressKey(allocation.relayed)}, ${allocation.rttMs} ms`);
       return holder.relay;
     } catch (error) {
-      this.log(`TURN ${addressKey(server.address)}: ${String(error)}`);
+      this.logTurnError(error);
       return null;
     }
   }
@@ -534,9 +532,15 @@ export class IceAgent {
     });
   }
 
+  private logTurnError(error: unknown): void {
+    if (!this.isClosed() && !(error instanceof TurnError)) {
+      this.log(`TURN: ${String(error)}`);
+    }
+  }
+
   private permitPeers(relay: RelayBase): void {
     for (const ip of new Set(this.remoteCandidates.map((candidate) => candidate.address))) {
-      relay.allocation.createPermission(ip).catch((error: unknown) => this.log(`TURN permission for ${ip}: ${String(error)}`));
+      relay.allocation.createPermission(ip).catch((error: unknown) => this.logTurnError(error));
     }
   }
 
@@ -842,9 +846,7 @@ export class IceAgent {
     this.stopTimers();
     this.log(`selected ${this.describe(pair)}`);
     if (pair.local.kind === 'relay') {
-      pair.local.allocation
-        .bindChannel(pair.remoteAddress)
-        .catch((error: unknown) => this.log(`TURN channel: ${String(error)}`));
+      pair.local.allocation.bindChannel(pair.remoteAddress).catch((error: unknown) => this.logTurnError(error));
     }
     if (this.pathManagement) {
       this.startConsent();

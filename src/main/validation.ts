@@ -647,11 +647,6 @@ export function parseProfilePeriod(input: unknown): ProfilePeriod {
   return oneOf(input, PROFILE_PERIODS);
 }
 
-/** The avatar to wear: one of the FAF content server, or null for none. */
-export function parseAvatarUrl(input: unknown): string | null {
-  return input === null ? null : parseHttpsUrl(input);
-}
-
 /** Mirrors the report form: players, a description, and with a game the time of the incident in it. */
 export function parseReportInput(input: unknown): ModerationReportInput {
   const raw = object(input);

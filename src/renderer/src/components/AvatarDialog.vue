@@ -26,12 +26,12 @@ onMounted(async () => {
   }
 });
 
-// The server confirms nothing; the new avatar shows once it sends the player's info again.
-async function select(url: string | null): Promise<void> {
+// The API confirms the write, then the lobby broadcasts the updated player.
+async function select(id: string | null): Promise<void> {
   error.value = null;
   busy.value = true;
   try {
-    await window.tfaf.avatars.select(url);
+    await window.tfaf.avatars.select(id, choice.value?.currentId ?? null);
     close();
   } catch (cause) {
     error.value = errorMessage(cause);
@@ -55,23 +55,23 @@ async function select(url: string | null): Promise<void> {
         <div v-else class="grid max-h-80 grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2 overflow-y-auto" role="listbox" :aria-label="t('profile.avatars.title')">
           <button
             v-for="avatar in choice.available"
-            :key="avatar.url"
+            :key="avatar.id"
             type="button"
             role="option"
             class="plate plate-focus cut-sm flex items-center gap-2.5 bg-background px-2.5 py-2 text-left text-[13px] transition-colors hover:bg-secondary disabled:opacity-50"
-            :class="{ 'bg-primary/10 [--plate-border:var(--color-primary)]': choice.current === avatar.url }"
-            :aria-selected="choice.current === avatar.url"
+            :class="{ 'bg-primary/10 [--plate-border:var(--color-primary)]': choice.currentId === avatar.id }"
+            :aria-selected="choice.currentId === avatar.id"
             :disabled="busy"
-            @click="select(avatar.url)"
+            @click="select(avatar.id)"
           >
             <AvatarImage :avatar="avatar" />
             <span class="min-w-0 flex-1 truncate">{{ avatar.tooltip || t('profile.avatars.untitled') }}</span>
-            <Check v-if="choice.current === avatar.url" class="size-4 shrink-0 text-primary" />
+            <Check v-if="choice.currentId === avatar.id" class="size-4 shrink-0 text-primary" />
           </button>
         </div>
       </template>
       <DialogFooter>
-        <Button v-if="choice?.current" variant="ghost" class="mr-auto" :disabled="busy" @click="select(null)">
+        <Button v-if="choice?.currentId" variant="ghost" class="mr-auto" :disabled="busy" @click="select(null)">
           <Ban />{{ t('profile.avatars.remove') }}
         </Button>
         <Button variant="ghost" @click="close">{{ t('common.close') }}</Button>

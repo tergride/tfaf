@@ -10,7 +10,7 @@ import {
 } from '../src/main/ice/candidates.ts';
 import { encodeGpgNetMessage, GpgNetDecoder, GpgNetProtocolError } from '../src/main/ice/gpgnet.ts';
 import type { PathInfo } from '../src/main/ice/iceAgent.ts';
-import { parseIceUrl } from '../src/main/ice/iceServers.ts';
+import { IceDnsCache, parseIceUrl, resolveIceServers } from '../src/main/ice/iceServers.ts';
 import { DEFAULT_ICE_TIMINGS } from '../src/main/ice/iceTimings.ts';
 import { PathSelector } from '../src/main/ice/pathSelector.ts';
 import { PeerStats } from '../src/main/ice/peerStats.ts';
@@ -217,6 +217,58 @@ describe('ICE candidates', () => {
     );
     assert.equal(parseCandidatesMessage(JSON.stringify({ srcId: 1, candidates: [] })), null);
     assert.equal(parseCandidatesMessage('{not json'), null);
+  });
+
+  it('shares DNS work across sessions without sharing TURN credentials and refreshes after five minutes', async (context) => {
+    let calls = 0;
+    const cache = new IceDnsCache(async () => `192.0.2.${++calls}`);
+    const now = context.mock.method(Date, 'now', () => 1000);
+    const resolve = (username: string) => resolveIceServers(
+      [{ urls: ['turn:EXAMPLE.test', 'turn:example.test:3478', 'turn:other.test?transport=tcp'], username }],
+      ['stun:example.test:1234'],
+      cache,
+    );
+    const [one, two] = await Promise.all([resolve('one'), resolve('two')]);
+    assert.equal(calls, 1);
+    assert.deepEqual(one.stun, [{ address: '192.0.2.1', port: 1234 }]);
+    assert.deepEqual(one.turn, [{ address: { address: '192.0.2.1', port: 3478 }, username: 'one', credential: '' }]);
+    assert.equal(two.turn[0]?.username, 'two');
+    now.mock.mockImplementation(() => 300_999);
+    assert.equal(await cache.resolve('example.test'), '192.0.2.1');
+    now.mock.mockImplementation(() => 301_000);
+    assert.equal(await cache.resolve('example.test'), '192.0.2.2');
+  });
+
+  it('bounds a stuck lookup, keeps healthy servers and retries failed or timed out names', async () => {
+    let retry = false;
+    const cache = new IceDnsCache(async (host) => {
+      if (retry) return '192.0.2.3';
+      if (host === 'slow.test') return new Promise<string>(() => {});
+      throw new Error('DNS unavailable');
+    }, 20);
+    const resolved = await resolveIceServers(
+      [{ urls: ['turn:slow.test', 'turn:192.0.2.1', 'turn:missing.test'] }],
+      ['stun:192.0.2.2'],
+      cache,
+    );
+    assert.deepEqual(resolved.turn.map((server) => server.address.address), ['192.0.2.1']);
+    assert.deepEqual(resolved.stun, [{ address: '192.0.2.2', port: 3478 }]);
+    retry = true;
+    assert.equal(await cache.resolve('slow.test'), '192.0.2.3');
+    assert.equal(await cache.resolve('missing.test'), '192.0.2.3');
+  });
+
+  it('does not replace a fresh DNS result with an older answer after a timeout', async () => {
+    let finish!: (address: string) => void;
+    const slow = new Promise<string>((resolve) => { finish = resolve; });
+    let calls = 0;
+    const cache = new IceDnsCache(async () => ++calls === 1 ? slow : '192.0.2.2', 20);
+    assert.equal(await cache.resolve('relay.test'), null);
+    assert.equal(await cache.resolve('relay.test'), '192.0.2.2');
+    finish('192.0.2.1');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(await cache.resolve('relay.test'), '192.0.2.2');
+    assert.equal(calls, 2);
   });
 
   it('parses STUN and TURN URLs in both URI forms', () => {
@@ -426,8 +478,9 @@ describe('PeerStats', () => {
     for (const rtt of [40, 50, 90]) {
       stats.roundTrip(rtt);
     }
-    stats.gameSent(1024, false);
-    stats.gameSent(1024, true);
+    stats.gameSent(1024);
+    stats.gameSent(1024);
+    stats.duplicateSent();
     stats.gameReceived(512);
     stats.duplicateDropped();
     assert.equal(stats.isEmpty, false);

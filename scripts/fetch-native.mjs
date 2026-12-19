@@ -1,6 +1,5 @@
 // Downloads the native helpers the launcher runs into resources/native.
-// Versions and checksums are pinned to the ones the official client v2026.11.2 ships (gradle.properties in
-// downlords-faf-client).
+// The UID version matches the official client v2026.12.0 (gradle/libs.versions.toml in downlords-faf-client).
 
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';

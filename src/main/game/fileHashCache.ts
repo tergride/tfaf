@@ -4,15 +4,16 @@ import { readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { asNumber, asObject, asString } from '../api/jsonApi.ts';
 
-interface Entry {
+interface FileStamp {
   size: number;
   mtimeMs: number;
-  md5: string;
 }
 
+type Entry = FileStamp & ({ md5: string; sourceVersion?: number } | { crc32: number });
+
 /**
- * MD5 of game files remembered by size and modification time. The game files weigh ~700 MB, so hashing all of them on
- * every update would cost seconds; unchanged files are answered from the cache.
+ * Cache MD5 for game files and CRC32 for extracted media by size and modification time.
+ * Reading the entire installation on every update would take seconds.
  */
 export class FileHashCache {
   private readonly file: string;
@@ -31,9 +32,14 @@ export class FileHashCache {
         const entry = asObject(value);
         const size = asNumber(entry?.size);
         const mtimeMs = asNumber(entry?.mtimeMs);
+        if (size === null || mtimeMs === null) continue;
         const md5 = asString(entry?.md5);
-        if (size !== null && mtimeMs !== null && md5) {
-          cache.entries.set(key, { size, mtimeMs, md5 });
+        const crc32 = asNumber(entry?.crc32);
+        if (md5) {
+          const sourceVersion = asNumber(entry?.sourceVersion) ?? undefined;
+          cache.entries.set(key, { size, mtimeMs, md5, sourceVersion });
+        } else if (crc32 !== null && Number.isInteger(crc32) && crc32 >= 0 && crc32 <= 0xffffffff) {
+          cache.entries.set(key, { size, mtimeMs, crc32 });
         }
       }
     } catch {
@@ -55,7 +61,7 @@ export class FileHashCache {
     }
     const key = file.toLowerCase();
     const cached = this.entries.get(key);
-    if (!fresh && cached && cached.size === info.size && cached.mtimeMs === info.mtimeMs) {
+    if (!fresh && cached && 'md5' in cached && cached.size === info.size && cached.mtimeMs === info.mtimeMs) {
       return cached.md5;
     }
     const hash = createHash('md5');
@@ -66,10 +72,27 @@ export class FileHashCache {
     return md5;
   }
 
+  /** Different archives may install different versions of the same voice bank at the same path. */
+  mediaVerified(file: string, info: FileStamp, crc32: number): boolean {
+    const entry = this.entries.get(file.toLowerCase());
+    return !!entry && 'crc32' in entry && entry.crc32 === crc32 && entry.size === info.size && entry.mtimeMs === info.mtimeMs;
+  }
+
+  rememberMedia(file: string, { size, mtimeMs }: FileStamp, crc32: number): void {
+    this.entries.set(file.toLowerCase(), { size, mtimeMs, crc32 });
+    this.dirty = true;
+  }
+
+  /** A hint for reconstructing the original version words. The manifest still has to verify the whole file. */
+  sourceVersion(file: string): number | undefined {
+    const entry = this.entries.get(file.toLowerCase());
+    return entry && 'md5' in entry ? entry.sourceVersion : undefined;
+  }
+
   /** Records the MD5 of a file that was just written and verified. */
-  async remember(file: string, md5: string): Promise<void> {
+  async remember(file: string, md5: string, sourceVersion?: number): Promise<void> {
     const info = await stat(file);
-    this.entries.set(file.toLowerCase(), { size: info.size, mtimeMs: info.mtimeMs, md5 });
+    this.entries.set(file.toLowerCase(), { size: info.size, mtimeMs: info.mtimeMs, md5, sourceVersion });
     this.dirty = true;
   }
 

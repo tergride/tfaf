@@ -11,7 +11,7 @@ import type { PeerLauncher } from '../src/main/game/lobbyFeatureChecks.ts';
 import { announceFeatures, type FeatureAnnouncement } from '../src/main/game/lobbyFeatures.ts';
 import { ALL_CANDIDATES, type CandidatePolicy } from '../src/main/ice/candidates.ts';
 import { IceAgent, type SelectedPair } from '../src/main/ice/iceAgent.ts';
-import { decodeStun } from '../src/main/ice/stun.ts';
+import { Attr, decodeStun, encodeStun, stringAttribute, xorAddressAttribute } from '../src/main/ice/stun.ts';
 import { TfafIceAdapter } from '../src/main/ice/tfafIceAdapter.ts';
 import { StunTransactions } from '../src/main/ice/transactions.ts';
 import { type RelayedPacket, TurnAllocation, type TurnServer } from '../src/main/ice/turn.ts';
@@ -136,6 +136,75 @@ describe('ICE agent', () => {
 });
 
 describe('TURN allocation', () => {
+  it('distinguishes timeouts from cancellation while waiting for an Allocate challenge', async (context) => {
+    context.mock.timers.enable({ apis: ['setTimeout'] });
+    const logs: string[] = [];
+    const transactions = new StunTransactions();
+    const allocate = () => TurnAllocation.allocate(
+      { address: { address: LOOPBACK, port: 3478 }, username: 'test', credential: 'test' },
+      { transactions, send: () => {}, log: (message) => logs.push(message) },
+    );
+    const timeout = allocate();
+    for (let attempt = 0; attempt < 5; attempt++) context.mock.timers.tick(4_000);
+    await assert.rejects(timeout, /Allocate timeout/);
+    const cancelled = allocate();
+    transactions.cancelAll();
+    await assert.rejects(cancelled, /cancelled/);
+    assert.deepEqual(logs, ['TURN 127.0.0.1:3478: Allocate timeout']);
+  });
+
+  it('reports final TURN refusals once, retries a stale nonce and replaces an unanswered allocation', async (context) => {
+    context.mock.timers.enable({ apis: ['setTimeout'] });
+    const logs: string[] = [];
+    const transactions = new StunTransactions();
+    const server = { address: { address: LOOPBACK, port: 3478 }, username: 'test', credential: 'test' };
+    const replies = [401, 486, 401, 438, 200, 403, 403];
+    const send = (data: Buffer): void => {
+      const code = replies.shift();
+      if (!code) return;
+      const request = decodeStun(data)!;
+      const response = encodeStun({
+        method: request.method,
+        transactionId: request.transactionId,
+        cls: code === 200 ? 'success' : 'error',
+        attributes: code === 200
+          ? [xorAddressAttribute(Attr.xorRelayedAddress, { address: LOOPBACK, port: 4567 })]
+          : [
+              { type: Attr.errorCode, value: Buffer.concat([Buffer.of(0, 0, Math.floor(code / 100), code % 100), Buffer.from('private')]) },
+              stringAttribute(Attr.realm, 'test'),
+              stringAttribute(Attr.nonce, 'new'),
+            ],
+      });
+      queueMicrotask(() => transactions.resolve(decodeStun(response)!, server.address));
+    };
+    const transport = { transactions, send, log: (message: string) => logs.push(message) };
+    await assert.rejects(TurnAllocation.allocate(server, transport), /Allocate refused 486/);
+    let onLost!: () => void;
+    const lost = new Promise<void>((resolve) => { onLost = resolve; });
+    const allocation = await TurnAllocation.allocate(server, transport, { onLost });
+    context.after(() => allocation.close());
+    await assert.rejects(allocation.createPermission(LOOPBACK), /CreatePermission refused 403/);
+    await assert.rejects(allocation.bindChannel(server.address), /ChannelBind refused 403/);
+    const permission = allocation.createPermission(LOOPBACK);
+    const channel = allocation.bindChannel(server.address);
+    allocation.refreshNow();
+    allocation.refreshNow();
+    for (let attempt = 0; attempt < 5; attempt++) context.mock.timers.tick(4_000);
+    await assert.rejects(permission, /CreatePermission timeout/);
+    await assert.rejects(channel, /ChannelBind timeout/);
+    await lost;
+    assert.equal(allocation.isLost, true);
+    assert.deepEqual(logs.map((message) => message.replace(/^TURN \S+: /, '')), [
+      'Allocate refused 486 (allocation quota reached)',
+      'CreatePermission refused 403 (forbidden)',
+      'ChannelBind refused 403 (forbidden)',
+      'CreatePermission timeout',
+      'ChannelBind timeout',
+      'Refresh timeout',
+      'allocation lost',
+    ]);
+  });
+
   it('relays through permissions and switches to ChannelData after binding a channel', async () => {
     const turn = await FakeTurnServer.start();
     const client = dgram.createSocket('udp4');

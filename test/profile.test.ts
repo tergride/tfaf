@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { parseAvatarList } from '../src/main/lobby/lobbyProtocol.ts';
+import { listAvatars, selectAvatar } from '../src/main/players/avatars.ts';
 import {
   historySince,
   parseAchievements,
@@ -123,20 +123,88 @@ describe('player profile', () => {
     assert.equal(statistics.lost.acus, 3);
     assert.equal(statistics.secondsPlayed, 7200);
   });
+});
 
-  it('reads the avatar list and drops avatars off the FAF hosts', () => {
-    const avatars = parseAvatarList({
-      command: 'avatar',
-      avatarlist: [
-        { url: 'https://content.faforever.com/faf/avatars/a.png', tooltip: 'Alpha' },
-        { url: 'https://example.com/b.png', tooltip: 'Beta' },
-        { url: 'https://content.faforever.com/faf/avatars/c.png' },
-      ],
-    });
-    assert.deepEqual(avatars, [
-      { url: 'https://content.faforever.com/faf/avatars/a.png', tooltip: 'Alpha' },
-      { url: 'https://content.faforever.com/faf/avatars/c.png', tooltip: '' },
+describe('avatars', () => {
+  const avatar = { url: 'https://content.faforever.com/faf/avatars/a.png', tooltip: 'Alpha' };
+  const self = { id: 7, avatar };
+  const ref = { type: 'avatar', id: '18' };
+  const current = {
+    data: { type: 'player', id: '7', relationships: { currentAvatar: { data: ref } } },
+    included: [{ ...ref, attributes: avatar }],
+  };
+
+  it('uses assignment and current avatar ids from the API and filters untrusted images', async () => {
+    const choice = await listAvatars({
+      get: async () => current,
+      async getAll(path, params) {
+        assert.equal(path, '/data/avatarAssignment');
+        assert.deepEqual(params, { filter: 'player.id==7', include: 'avatar' });
+        return {
+          data: ['18', '19', '20', '18', 'bad'].map((id, index) => ({
+            type: 'avatarAssignment', id: String(index), relationships: { avatar: { data: { type: 'avatar', id } } },
+          })),
+          included: [
+            ...current.included,
+            { type: 'avatar', id: '19', attributes: { url: 'https://example.com/b.png' } },
+            { type: 'avatar', id: 'bad', attributes: avatar },
+          ],
+        };
+      },
+    }, self);
+    assert.deepEqual(choice, { available: [{ id: '18', ...avatar }], currentId: '18' });
+  });
+
+  it('writes the player relationship and clears only the current member by id', async () => {
+    const writes: unknown[] = [];
+    const api = {
+      get: async (path: string) => {
+        assert.equal(path, '/data/player/7');
+        return current;
+      },
+      patch: async (path: string, document: unknown) => { writes.push(['PATCH', path, document]); },
+      delete: async (path: string, document?: unknown) => { writes.push(['DELETE', path, document]); },
+    };
+    await selectAvatar(api, self, { select: '18' });
+    await selectAvatar(api, self, { remove: '18' });
+    assert.deepEqual(writes, [
+      ['PATCH', '/data/player/7', { data: current.data }],
+      ['DELETE', '/data/player/7/relationships/currentAvatar', { data: ref }],
     ]);
+    await assert.rejects(selectAvatar(api, null, { select: '18' }));
+    await assert.rejects(selectAvatar({ ...api, patch: async () => { throw new Error('Rejected'); } }, self, { select: '18' }), /Rejected/);
+    assert.equal(writes.length, 2);
+  });
+
+  it('does not remove a newer avatar while the dialog is open, even with the same image URL', async () => {
+    const choice = await listAvatars({ get: async () => current, getAll: async () => ({ data: [] }) }, self);
+    assert.ok(choice.currentId);
+    let writes = 0;
+    const updated = { type: 'avatar', id: '19' };
+    const api = {
+      get: async () => ({
+        data: { ...current.data, relationships: { currentAvatar: { data: updated } } },
+        included: [{ ...updated, attributes: avatar }],
+      }),
+      patch: async () => { writes++; },
+      delete: async () => { writes++; },
+    };
+    await assert.rejects(selectAvatar(api, self, { remove: choice.currentId }));
+    assert.equal(writes, 0);
+  });
+
+  it('distinguishes an explicitly empty relationship from missing or malformed avatar data', async () => {
+    let writes = 0;
+    const remove = (currentAvatar: unknown) => selectAvatar({
+      get: async () => ({ data: { ...current.data, relationships: { currentAvatar } } }),
+      patch: async () => { writes++; },
+      delete: async () => { writes++; },
+    }, self, { remove: '18' });
+    for (const invalid of [undefined, {}, { links: {} }, { data: {} }, { data: [] }, { data: { ...ref, id: 'bad' } }]) {
+      await assert.rejects(remove(invalid));
+    }
+    await remove({ data: null });
+    assert.equal(writes, 0);
   });
 });
 

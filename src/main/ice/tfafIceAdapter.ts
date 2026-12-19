@@ -6,7 +6,7 @@ import { randomInt } from 'node:crypto';
 import { createWriteStream, type WriteStream } from 'node:fs';
 import dgram from 'node:dgram';
 import path from 'node:path';
-import { describeError } from '../errors.ts';
+import { CancelledError, describeError } from '../errors.ts';
 import type { GameFingerprint } from '../game/fingerprint.ts';
 import type { IceAdapterEvents, IceAdapterStartOptions, LobbyAdapter } from '../game/iceAdapter.ts';
 import type { PeerLauncher } from '../game/lobbyFeatureChecks.ts';
@@ -14,7 +14,7 @@ import { parseAnnouncement, serializeAnnouncement } from '../game/lobbyFeatures.
 import { parseCandidatesMessage } from './candidates.ts';
 import { type GpgNetArg, type GpgNetMessage, GpgNetServer } from './gpgnet.ts';
 import { IceAgent } from './iceAgent.ts';
-import { hostAddresses, PUBLIC_STUN_URLS, type ResolvedIceServers, resolveIceServers } from './iceServers.ts';
+import { hostAddresses, type IceDnsCache, PUBLIC_STUN_URLS, type ResolvedIceServers, resolveIceServers } from './iceServers.ts';
 import { DEFAULT_ICE_TIMINGS, type IceTimings } from './iceTimings.ts';
 import { type PeerContext, PeerConnection, type RemoteLauncher } from './peerConnection.ts';
 import { parseSignal, serializeSignal } from './signaling.ts';
@@ -25,6 +25,7 @@ export interface TfafIceAdapterOptions {
   /** Overrides the local addresses for host candidates (tests use the loopback address). */
   hostAddresses?: string[];
   publicStunUrls?: string[];
+  dnsCache?: IceDnsCache;
   /** Tests run the players over a simulated network with shorter timeouts and read the log as it is written. */
   transport?: UdpTransport;
   timings?: IceTimings;
@@ -69,7 +70,8 @@ export class TfafIceAdapter implements LobbyAdapter {
   private fingerprint: GameFingerprint | null = null;
   private log: WriteStream | null = null;
   private gpgnet: GpgNetServer | null = null;
-  private servers: Promise<ResolvedIceServers> = Promise.resolve({ stun: [], turn: [] });
+  private servers: Promise<ResolvedIceServers> | null = null;
+  private readonly logAddresses = new Map<string, string>();
   private lobbyPort = 0;
   private gameState = 'None';
   private lobbyReady = false;
@@ -93,6 +95,7 @@ export class TfafIceAdapter implements LobbyAdapter {
   }
 
   async start(options: IceAdapterStartOptions, events: IceAdapterEvents): Promise<number> {
+    if (this.stopped) throw new CancelledError();
     this.options = options;
     this.events = events;
     this.gameless = options.gameless === true;
@@ -103,18 +106,18 @@ export class TfafIceAdapter implements LobbyAdapter {
     this.write(
       `TFAF ICE adapter: game ${options.gameId}, player ${options.login}(${options.playerId}), force relay: ${options.forceRelay}`,
     );
-    this.servers = resolveIceServers(options.iceServers, this.adapterOptions.publicStunUrls ?? PUBLIC_STUN_URLS).then(
-      (servers) => {
-        this.write(`ICE servers: ${servers.stun.length} STUN, ${servers.turn.length} TURN`);
-        return servers;
-      },
-    );
+    void this.resolveServers();
     this.lobbyPort = await freeUdpPort();
+    if (this.stopped) throw new CancelledError();
     this.gpgnet = await GpgNetServer.listen({
       onConnected: () => this.onGameConnected(),
       onMessage: (message) => this.onGameMessage(message),
       onDisconnected: (reason) => this.onGameDisconnected(reason),
     });
+    if (this.stopped) {
+      this.gpgnet.close();
+      throw new CancelledError();
+    }
     this.write(`GPGNet port ${this.gpgnet.port}, lobby port ${this.lobbyPort}`);
     return this.gpgnet.port;
   }
@@ -247,13 +250,16 @@ export class TfafIceAdapter implements LobbyAdapter {
     void Promise.all(peers.map((peer) => peer.close(true))).finally(() => {
       this.write('stopped');
       this.log?.end();
+      this.log = null;
     });
   }
 
   private enqueue(name: string, task: () => Promise<void> | void): void {
     this.commands = this.commands
       .then(() => (this.stopped ? undefined : task()))
-      .catch((error: unknown) => this.write(`${name} failed: ${describeError(error)}`));
+      .catch((error: unknown) => {
+        if (!this.stopped) this.write(`${name} failed: ${describeError(error)}`);
+      });
   }
 
   private async resetSession(): Promise<void> {
@@ -276,9 +282,32 @@ export class TfafIceAdapter implements LobbyAdapter {
       offer = existing.offer;
       await existing.close();
     }
+    if (this.stopped) throw new CancelledError();
     const peer = await PeerConnection.open(this.peerContext(), login, id, offer, port);
+    if (this.stopped) {
+      await peer.close();
+      throw new CancelledError();
+    }
     this.peers.set(id, peer);
+    peer.start();
     return peer;
+  }
+
+  private resolveServers(): Promise<ResolvedIceServers> {
+    const options = this.options!;
+    // Coalesce concurrent gathers only. Each retry must see late answers and honor the per-host DNS TTL.
+    this.servers ??= resolveIceServers(
+      options.iceServers,
+      this.adapterOptions.publicStunUrls ?? PUBLIC_STUN_URLS,
+      this.adapterOptions.dnsCache,
+    ).then((servers) => {
+      this.servers = null;
+      if (!this.stopped) {
+        this.write(`ICE servers: ${servers.stun.length} STUN, ${servers.turn.length} TURN`);
+      }
+      return servers;
+    });
+    return this.servers;
   }
 
   private peerContext(): PeerContext {
@@ -298,7 +327,10 @@ export class TfafIceAdapter implements LobbyAdapter {
       onKick: (remoteId, remoteLogin, features) => events.onPeerKick(remoteId, remoteLogin, features),
       onLobbyMessage: (remoteId, remoteLogin, text) => events.onLobbyMessage(remoteId, remoteLogin, text),
       createAgent: async ({ controlling, policy, remotePolicy }, agentEvents, log) => {
-        const servers = await this.servers;
+        const servers = await this.resolveServers();
+        if (options.forceRelay && servers.turn.length === 0) {
+          throw new Error('Forced relay requires a reachable TURN server address');
+        }
         const towards = servers.turn[0]?.address ?? servers.stun[0] ?? null;
         return new IceAgent(
           {
@@ -321,6 +353,7 @@ export class TfafIceAdapter implements LobbyAdapter {
       onSilent: () => this.checkNetwork(),
       onStatus: (status) => events.onPeerStatus(status),
       isGameEnded: () => this.gameEnded,
+      isSessionEnded: () => this.stopped || (this.gameEnded && !this.gameless),
       log: (message) => this.write(message),
     };
   }
@@ -338,6 +371,7 @@ export class TfafIceAdapter implements LobbyAdapter {
   }
 
   private onGameConnected(): void {
+    this.gameEnded = false;
     this.gameState = 'None';
     this.lobbyReady = false;
     this.write('game connected');
@@ -367,6 +401,9 @@ export class TfafIceAdapter implements LobbyAdapter {
       }
     } else if (header === 'GameEnded') {
       this.gameEnded = true;
+      for (const peer of this.peers.values()) {
+        peer.clearGamePackets();
+      }
     }
     this.write(`from game: ${header} ${JSON.stringify(args).slice(0, MAX_LOGGED_ARGS_LENGTH)}`);
     this.events?.onGpgNetMessage(header, args);
@@ -377,6 +414,10 @@ export class TfafIceAdapter implements LobbyAdapter {
     this.lobbyReady = false;
     if (this.gameless) {
       // The players stay connected for the room; the next game starts over.
+      this.gameEnded = true;
+      for (const peer of this.peers.values()) {
+        peer.clearGamePackets();
+      }
       this.clearSettleTimer();
       this.toGame = [];
       this.gameState = 'None';
@@ -435,7 +476,16 @@ export class TfafIceAdapter implements LobbyAdapter {
   }
 
   private write(message: string): void {
-    const line = `${new Date().toISOString()} ${message}`;
+    // All ICE endpoints are IPv4. Mask at the sink so socket errors and GPGNet arguments are covered as well.
+    const masked = message.replace(/(?:\d{1,3}\.){3}\d{1,3}/g, (ip) => {
+      let alias = this.logAddresses.get(ip);
+      if (!alias) {
+        alias = `ip#${this.logAddresses.size + 1}`;
+        this.logAddresses.set(ip, alias);
+      }
+      return alias;
+    });
+    const line = `${new Date().toISOString()} ${masked}`;
     this.log?.write(`${line}\n`);
     this.adapterOptions.onLog?.(line);
   }

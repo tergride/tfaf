@@ -70,11 +70,12 @@ export class JsonRpcClient {
   }
 
   /** Connects to a local JSON-RPC server, retrying while the process is still starting up. */
-  static async connect(port: number, handlers: JsonRpcHandlers, attempts = 50, retryDelayMs = 250): Promise<JsonRpcClient> {
+  static async connect(port: number, handlers: JsonRpcHandlers, signal: AbortSignal): Promise<JsonRpcClient> {
     for (let attempt = 1; ; attempt++) {
+      signal.throwIfAborted();
       try {
         const socket = await new Promise<net.Socket>((resolve, reject) => {
-          const candidate = net.connect({ host: '127.0.0.1', port }, () => {
+          const candidate = net.connect({ host: '127.0.0.1', port, signal }, () => {
             candidate.off('error', reject);
             resolve(candidate);
           });
@@ -82,10 +83,10 @@ export class JsonRpcClient {
         });
         return new JsonRpcClient(socket, handlers);
       } catch (error) {
-        if (attempt >= attempts) {
+        if (attempt >= 50) {
           throw error;
         }
-        await delay(retryDelayMs);
+        await delay(250, undefined, { signal });
       }
     }
   }

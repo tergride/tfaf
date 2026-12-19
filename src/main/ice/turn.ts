@@ -23,7 +23,7 @@ import {
   uint32Attribute,
   xorAddressAttribute,
 } from './stun.ts';
-import type { Retransmission, StunTransactions } from './transactions.ts';
+import { type Retransmission, StunTimeoutError, type StunTransactions } from './transactions.ts';
 
 export interface TurnServer {
   address: Address;
@@ -54,13 +54,33 @@ const METHOD_NAMES: Record<number, string> = {
   [Method.channelBind]: 'ChannelBind',
 };
 
+const REFUSALS: Record<number, string> = {
+  401: 'unauthorized',
+  403: 'forbidden',
+  437: 'allocation mismatch',
+  438: 'stale nonce',
+  486: 'allocation quota reached',
+  508: 'insufficient capacity',
+};
+
 export class TurnError extends Error {
   readonly code: number | null;
+  readonly timeout: boolean;
 
-  constructor(message: string, code: number | null = null) {
+  constructor(message: string, code: number | null, timeout: boolean) {
     super(message);
     this.code = code;
+    this.timeout = timeout;
   }
+}
+
+// Log once, after any challenge or nonce retry. Server-supplied reason strings may contain sensitive details.
+function failure(transport: TurnTransport, server: Address, method: number, cause: number | string): TurnError {
+  const code = typeof cause === 'number' ? cause : null;
+  const reason = code === null ? cause : `refused ${code}${REFUSALS[code] ? ` (${REFUSALS[code]})` : ''}`;
+  const message = `TURN ${addressKey(server)}: ${METHOD_NAMES[method] ?? 'request'} ${reason}`;
+  transport.log(message);
+  return new TurnError(message, code, cause === 'timeout');
 }
 
 export interface TurnAllocationOptions {
@@ -135,12 +155,12 @@ export class TurnAllocation {
     ];
     const challenge = await send(transport, server.address, Method.allocate, allocateAttributes, null);
     if (challenge.cls !== 'error' || readErrorCode(challenge)?.code !== 401) {
-      throw new TurnError(`TURN server did not ask for credentials: ${describeResponse(challenge)}`);
+      throw failure(transport, server.address, Method.allocate, readErrorCode(challenge)?.code ?? 'invalid challenge');
     }
     const realm = readString(challenge, Attr.realm);
     const nonce = readString(challenge, Attr.nonce);
     if (realm === null || nonce === null) {
-      throw new TurnError('TURN server did not send REALM and NONCE');
+      throw failure(transport, server.address, Method.allocate, 'missing REALM or NONCE');
     }
     const credentials: Credentials = {
       username: server.username,
@@ -151,7 +171,7 @@ export class TurnAllocation {
     const response = await authenticated(transport, server.address, credentials, Method.allocate, allocateAttributes);
     const relayed = readXorAddress(response, Attr.xorRelayedAddress);
     if (!relayed) {
-      throw new TurnError('TURN server did not return a relayed IPv4 address');
+      throw failure(transport, server.address, Method.allocate, 'missing relayed address');
     }
     return new TurnAllocation(
       server.address,
@@ -281,10 +301,10 @@ export class TurnAllocation {
         () => {},
         (error: unknown) => {
           const mismatch = error instanceof TurnError && error.code === ALLOCATION_MISMATCH;
-          const unanswered = !(error instanceof TurnError);
+          const unanswered = error instanceof TurnError && error.timeout;
           if ((mismatch || unanswered) && !this.closed && !this.lost) {
             this.lost = true;
-            this.transport.log(`TURN ${addressKey(this.server)}: allocation lost (${String(error)})`);
+            this.transport.log(`TURN ${addressKey(this.server)}: allocation lost`);
             this.onLost?.();
             return;
           }
@@ -315,7 +335,11 @@ export class TurnAllocation {
   private every(intervalMs: number, task: () => Promise<unknown>): void {
     const timer = setInterval(() => {
       if (!this.closed) {
-        task().catch((error: unknown) => this.transport.log(`TURN ${addressKey(this.server)}: ${String(error)}`));
+        task().catch((error: unknown) => {
+          if (!this.closed && !(error instanceof TurnError)) {
+            this.transport.log(`TURN ${addressKey(this.server)}: ${String(error)}`);
+          }
+        });
       }
     }, intervalMs);
     timer.unref();
@@ -329,11 +353,6 @@ function credentialAttributes(credentials: Credentials): StunAttribute[] {
     stringAttribute(Attr.realm, credentials.realm),
     stringAttribute(Attr.nonce, credentials.nonce),
   ];
-}
-
-function describeResponse(message: DecodedStunMessage): string {
-  const error = readErrorCode(message);
-  return error ? `${error.code} ${error.reason}`.trim() : message.cls;
 }
 
 async function send(
@@ -353,8 +372,15 @@ async function send(
     },
     credentials ? { integrityKey: credentials.key, fingerprint: true } : {},
   );
-  const { message } = await transport.transactions.request(transactionId, () => transport.send(bytes), RETRANSMISSION);
-  return message;
+  try {
+    const { message } = await transport.transactions.request(transactionId, () => transport.send(bytes), RETRANSMISSION);
+    return message;
+  } catch (error) {
+    if (error instanceof StunTimeoutError) {
+      throw failure(transport, server, method, 'timeout');
+    }
+    throw error;
+  }
 }
 
 /** Sends an authenticated request, retrying once with the new nonce when the server reports a stale one. */
@@ -376,6 +402,6 @@ async function authenticated(
       credentials.nonce = nonce;
       continue;
     }
-    throw new TurnError(`${METHOD_NAMES[method] ?? 'TURN request'} failed: ${describeResponse(response)}`, code ?? null);
+    throw failure(transport, server, method, code ?? 'invalid response');
   }
 }

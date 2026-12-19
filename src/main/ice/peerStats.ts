@@ -29,12 +29,13 @@ export class PeerStats {
     return this.sent.packets === 0 && this.received.packets === 0 && this.rtt === null;
   }
 
-  gameSent(bytes: number, duplicated: boolean): void {
+  gameSent(bytes: number): void {
     this.sent.packets++;
     this.sent.bytes += bytes;
-    if (duplicated) {
-      this.duplicated++;
-    }
+  }
+
+  duplicateSent(): void {
+    this.duplicated++;
   }
 
   gameReceived(bytes: number): void {

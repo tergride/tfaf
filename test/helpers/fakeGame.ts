@@ -9,6 +9,7 @@ const LOOPBACK = '127.0.0.1';
 
 export interface FakeGame {
   lobby: dgram.Socket;
+  send(header: string, args: GpgNetArg[]): void;
   next(header: string): Promise<GpgNetMessage>;
   close(): void;
 }
@@ -88,6 +89,7 @@ export async function launchFakeGame(gpgPort: number, timeoutMs = 5000, settleMs
   send('GameState', ['Lobby']);
   return {
     lobby,
+    send,
     next,
     close: () => {
       socket.destroy();

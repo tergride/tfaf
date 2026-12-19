@@ -8,9 +8,9 @@ export interface PlayerAvatar {
 
 export interface AvatarChoice {
   /** The avatars the server lets the signed-in player wear. */
-  available: PlayerAvatar[];
-  /** The URL of the one worn now; null for none. */
-  current: string | null;
+  available: (PlayerAvatar & { id: string })[];
+  /** The avatar worn when the list was requested. */
+  currentId: string | null;
 }
 
 export const PROFILE_PERIODS = ['month', 'year', 'all'] as const;

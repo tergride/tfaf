@@ -90,12 +90,6 @@ export function parseAvatar(value: unknown): PlayerAvatar | null {
   return url && isFafHttpsUrl(url) ? { url, tooltip: asString(raw?.tooltip) ?? '' } : null;
 }
 
-/** The answer to `list_avatar`: `{"command": "avatar", "avatarlist": [{"url", "tooltip"}]}`. */
-export function parseAvatarList(message: LobbyMessage): PlayerAvatar[] {
-  const list = Array.isArray(message.avatarlist) ? message.avatarlist : [];
-  return list.map(parseAvatar).filter((avatar) => avatar !== null);
-}
-
 export function parsePlayer(value: unknown): LobbyPlayer | null {
   const raw = asObject(value);
   const id = asNumber(raw?.id);

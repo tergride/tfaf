@@ -57,35 +57,35 @@ describe('LobbyService', () => {
   it('rejects only the failed request and accepts a legacy launch with a broker-assigned id', async (context) => {
     const { lobby, receive, sent, notices } = harness(context);
     const join = lobby.requestJoinGame(7, null);
-    const avatars = lobby.listAvatars();
+    const other = lobby.requestJoinGame(8, null);
     assert.equal(typeof sent[0]?.request_id, 'string');
     assert.notEqual(sent[0]?.request_id, sent[1]?.request_id);
     receive({ command: 'failed_message', request_id: sent[1]?.request_id, message_key: 'message.invalid' });
     receive({ command: 'game_launch', uid: 7, request_id: 'broker-id' });
-    await assert.rejects(avatars, /Лобби-сервер отклонил запрос/);
+    await assert.rejects(other, /Лобби-сервер отклонил запрос/);
     assert.equal((await join).uid, 7);
     assert.deepEqual(notices, []);
   });
 
   it('keeps concurrent requests for the same command separate when the server echoes their ids', async (context) => {
     const { lobby, receive, sent, notices } = harness(context);
-    const first = lobby.listAvatars();
-    const second = lobby.listAvatars();
-    receive({ command: 'avatar', request_id: sent[1]?.request_id, avatarlist: [] });
-    receive({ command: 'failed_message', request_id: sent[0]?.request_id, message: '<b>Unavailable</b>' });
+    const first = lobby.requestJoinGame(7, null);
+    const second = lobby.requestJoinGame(8, null);
+    receive({ command: 'game_launch', request_id: sent[1]?.request_id, uid: 8 });
+    receive({ command: 'failed_message', request_id: sent[0]?.request_id, message: 'Unavailable' });
     await assert.rejects(first, /Unavailable/);
-    assert.deepEqual(await second, []);
+    assert.equal((await second).uid, 8);
     assert.deepEqual(notices, []);
   });
 
   it('shows uncorrelated failures without consuming a pending request or changing game messages', async (context) => {
     const { lobby, receive, sent, notices } = harness(context);
-    const avatars = lobby.listAvatars();
+    const join = lobby.requestJoinGame(7, null);
     lobby.sendGameMessage('GameState', ['Idle']);
     assert.deepEqual(sent[1], { command: 'GameState', target: 'game', args: ['Idle'] });
     receive({ command: 'failed_message', request_id: '', message: '<b>Rejected</b>' });
     assert.deepEqual(notices.map(({ style, text }) => [style, text]), [['error', 'Rejected']]);
-    receive({ command: 'avatar', avatarlist: [] });
-    assert.deepEqual(await avatars, []);
+    receive({ command: 'game_launch', uid: 7 });
+    assert.equal((await join).uid, 7);
   });
 });

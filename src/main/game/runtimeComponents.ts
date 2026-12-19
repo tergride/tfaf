@@ -22,9 +22,9 @@ const JAVA_RUNTIME = {
 const JAVA_RUNTIME_DIRECTORY = /^jdk-(.+)-jre$/;
 
 export const ICE_ADAPTER = {
-  url: 'https://github.com/FAForever/java-ice-adapter/releases/download/3.4.2/faf-ice-adapter-3.4.2.jar',
-  sha256: 'b54b8b6fe798830ef39eb6c385eab6f430cfda0321a75412c4bf1eadfc88b19c',
-  file: 'faf-ice-adapter-3.4.2.jar',
+  url: 'https://github.com/FAForever/java-ice-adapter/releases/download/3.4.3/faf-ice-adapter-3.4.3.jar',
+  sha256: '0d40775c3a4e452e27e29bccabce37d8a56b53923f5e3971b10763e549bc1892',
+  file: 'faf-ice-adapter-3.4.3.jar',
 } as const;
 const ICE_ADAPTER_FILE = /^faf-ice-adapter-(.+)\.jar$/;
 

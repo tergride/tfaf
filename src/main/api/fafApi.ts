@@ -128,8 +128,8 @@ export class FafApi {
     return this.write('PATCH', path, document, JSON_API_MEDIA_TYPE);
   }
 
-  async delete(path: string): Promise<void> {
-    await this.write('DELETE', path, undefined, JSON_API_MEDIA_TYPE);
+  async delete(path: string, document?: unknown): Promise<void> {
+    await this.write('DELETE', path, document, JSON_API_MEDIA_TYPE);
   }
 
   /** Endpoints outside JSON:API that take plain JSON, such as `/mods/upload/complete`. */

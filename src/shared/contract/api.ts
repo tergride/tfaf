@@ -391,8 +391,8 @@ export interface TfafApi {
   };
   avatars: {
     list(): Promise<AvatarChoice>;
-    /** Null takes the avatar off. */
-    select(url: string | null): Promise<void>;
+    /** Null removes only the avatar shown when the dialog opened. */
+    select(id: string | null, currentId: string | null): Promise<void>;
     /** The avatar the signed-in player wears, as the lobby knows it; null without one or without the lobby. */
     getCurrent(): Promise<PlayerAvatar | null>;
     onCurrentChanged(listener: (avatar: PlayerAvatar | null) => void): () => void;
