@@ -2,6 +2,36 @@
 
 <!-- Раздел на версию: заголовок с версией и датой, под ним части ru и en. -->
 
+## 1.1.0-beta.4 — 2026-12-19
+
+<!-- ru -->
+### Новое
+
+- Лаунчер распознаёт новый движок FAF и запускает его без изменения EXE. Для оригинального движка сохраняется подстановка номера версии. Неизвестную сборку можно запустить только после сверки контрольной суммы с манифестом FAF.
+- Официальный сетевой адаптер Java ICE обновлён до 3.4.3. Встроенный адаптер TFAF скрывает IP-адреса в журнале и отдельно отмечает тайм-ауты и отказы серверов TURN.
+
+### Исправлено
+
+- Выбор и снятие аватара снова работают через API FAF. Если аватар изменился в другом клиенте, лаунчер предупредит об этом перед снятием.
+- Если обновление прервалось после замены части файлов, лаунчер блокирует запуск из этой папки и при следующей попытке проверяет все файлы, включая DLL. Подготовка старого реплея сохраняет версию движка основной установки.
+- При смене версии кооперативного реплея лаунчер восстанавливает нужную озвучку и видео, даже если размеры файлов совпадают. Если основная копия недоступна, он распаковывает файлы из архива реплея.
+- При кратком обрыве связи адаптер TFAF сохраняет до 32 последних игровых пакетов на полсекунды. Повторные копии пакетов идут только по прямому соединению. Если игра закрылась до начала матча, оставшаяся открытой комната снова восстанавливает связь между игроками.
+- Выход из лаунчера больше не задерживается, если запуск схватки без входа в аккаунт ждёт фонового обновления.
+
+<!-- en -->
+### New
+
+- The launcher recognizes the new FAF engine and leaves its executable unchanged. It still sets the version number for the original engine. An unknown build can run only after its checksum matches the FAF manifest.
+- The official Java ICE adapter has been updated to 3.4.3. The built-in TFAF adapter masks IP addresses in its log and distinguishes TURN server timeouts from refusals.
+
+### Fixed
+
+- You can select and remove avatars again through the FAF API. If another client changed your avatar, the launcher warns you before removing it.
+- If an update stops after replacing some files, the launcher blocks launches from that folder and checks all files, including DLLs, on the next attempt. Preparing an old replay preserves the engine version in your main installation.
+- When you switch between co-op replay versions, the launcher restores the correct voice-overs and videos even if the files are the same size. If the main copy is unavailable, it extracts the files from the replay archive.
+- During brief outages, the TFAF adapter buffers up to 32 recent game packets for half a second. It sends extra copies only over direct connections. If the game closes before the match starts, players in the open TFAF room can reconnect again.
+- You can now quit the launcher while an offline skirmish is waiting for a background update.
+
 ## 1.1.0-beta.3 — 2026-12-12
 
 <!-- ru -->
