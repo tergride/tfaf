@@ -2,6 +2,58 @@
 
 <!-- Раздел на версию: заголовок с версией и датой, под ним части ru и en. -->
 
+## 1.1.0 — 2026-12-26
+
+<!-- ru -->
+### Новое
+
+- Лобби TFAF вышло из экспериментального режима. При создании комнаты хост может включить «Рейтинговый режим». Черновики и пресеты запоминают выбор. После открытия комнаты изменить его нельзя. Для входа в рейтинговую комнату нужна версия TFAF с поддержкой этого режима. FAF засчитает результат, если матч соответствует правилам рейтинга.
+- В разделе «Генератор карт» можно создавать карты StoneMap. Генератор пока экспериментальный, работает на Windows и скачивается при первом запуске (около 50 МБ).
+  - Задайте число игроков и команд, настройте рельеф, воду и ресурсы или доверьте выбор генератору. Если настройки несовместимы, причина появится до начала генерации.
+  - На превью можно изучить высоты, ресурсы и реклейм. На вкладке «Корректировка» можно перемещать и удалять стартовые позиции, мексы и гидро.
+  - Добавьте карту к установленным или сохраните её в ZIP. К созданным картам можно вернуться через «Историю».
+- Карты StoneMap можно выбирать в лобби TFAF. Лаунчеры других игроков с поддержкой StoneMap сами создадут ту же карту. На большую карту может уйти больше минуты.
+- Лаунчер распознаёт новый движок FAF и оставляет его EXE без изменений. Для оригинального движка сохраняется подстановка версии. Неизвестную сборку можно запустить только после сверки контрольной суммы с манифестом FAF.
+- Официальный сетевой адаптер Java ICE обновлён до 3.4.3. После обрыва он сразу повторяет попытку соединиться по локальной сети. Встроенный адаптер TFAF скрывает IP-адреса в журнале и различает тайм-ауты и отказы серверов TURN.
+
+### Исправлено
+
+- Лаунчер поддерживает оба варианта протокола лобби FAF. Сервер получает параметры комнаты, ограничения юнитов и оценку баланса команд в нужном формате. Если сервер отклоняет создание игры, вход или восстановление сессии, лаунчер сразу показывает причину.
+- Список игр сохраняется, даже если сервер прислал его до подтверждения входа. Уведомления о друзьях работают и при пакетных обновлениях списка. После переподключения уже открытые игры не вызывают повторных уведомлений.
+- Матчмейкер возобновляет подтверждённый поиск, если лидер и состав группы сохранились. Если группа распалась, лаунчер предупреждает лидера и не начинает одиночный поиск.
+- При кратком обрыве связи адаптер TFAF сохраняет до 32 пакетов на полсекунды и повторно отправляет их только по прямому соединению. Если игра закрылась до начала матча, открытая комната восстанавливает связь между игроками.
+- Из лобби TFAF снова можно запустить матч на обновлённых FAF Beta Balance и FAF Develop. Игра сохраняет выбранную фракцию для экрана загрузки, даже если позже аварийно завершится.
+- После прерванного обновления лаунчер проверяет все файлы, включая DLL, перед следующим запуском. Подготовка старого реплея сохраняет версию основного движка. Для кооперативных реплеев восстанавливаются нужные озвучка и видео.
+- Выбор и снятие аватара снова работают. Если аватар изменился в другом клиенте, лаунчер предупредит об этом перед снятием.
+- Esc закрывает уведомления и меню аккаунта с первого нажатия. Генератор карт помещается в узких окнах. Экранный диктор читает кнопку закрытия и индикатор загрузки на языке интерфейса.
+- Уведомления о сбоях показывают код ошибки Windows в формате 0xC0000005. Ожидание фонового обновления перед схваткой без входа больше не задерживает выход из лаунчера.
+- При тихой установке в каталог без TFAF в названии установщик создаёт подпапку TFAF. Это защищает остальные файлы каталога при удалении программы.
+
+<!-- en -->
+### New
+
+- The TFAF lobby is now stable. Hosts can enable Ranked mode when creating a room. Drafts and presets remember the choice, and the mode stays fixed once the room opens. Everyone joining a ranked room needs a TFAF version that supports it. FAF rates the match if it meets the ranking criteria.
+- Create StoneMap maps in the Map generator section. The experimental generator runs on Windows and downloads on first use (about 50 MB).
+  - Choose the number of players and teams, customize terrain, water and resources, or let the generator choose. The launcher explains incompatible settings before generation starts.
+  - Check elevations, resources and reclaim in the preview. On the Adjust tab, move or remove starting positions, mass extractors and hydrocarbon deposits.
+  - Add the map to your installed maps or save it as a ZIP file. Revisit generated maps in History.
+- Pick a StoneMap map in a TFAF lobby and other players with StoneMap support will generate the same map automatically. Large maps can take more than a minute.
+- The launcher recognizes the new FAF engine and leaves its executable unchanged. It still sets the version number for the original engine. An unknown build can run only after its checksum matches the FAF manifest.
+- The official Java ICE adapter has been updated to 3.4.3. It can retry local connections immediately after a disconnect. The built-in TFAF adapter masks IP addresses in logs and distinguishes TURN server timeouts from refusals.
+
+### Fixed
+
+- The launcher supports both versions of the FAF lobby protocol. It sends room settings, unit restrictions and team balance quality in the format the server expects. If the server rejects a request to host, join or restore a game session, the launcher shows the reason immediately.
+- The game list stays available even if it arrives before login confirmation. Friend notifications now work with batched game updates. Reconnecting no longer triggers duplicate notifications for existing games.
+- The matchmaker resumes confirmed searches if the party leader and members are unchanged. If the party breaks up, the launcher warns the leader and does not start a solo search.
+- During brief disconnects, the TFAF adapter keeps up to 32 packets for half a second and resends them only over direct connections. If the game closes before the match starts, the open room reconnects the players.
+- TFAF lobbies can launch games again on updated FAF Beta Balance and FAF Develop builds. The game saves your faction for the loading screen even if it crashes later.
+- After an interrupted update, the launcher checks all files, including DLLs, before the next launch. Preparing an old replay preserves the main installation's engine version. Co-op replays get the correct voice-overs and videos.
+- Selecting and removing avatars works again. If another client changed your avatar, the launcher warns you before removing it.
+- Esc closes the notification list and account menu on the first press. The map generator fits narrow windows. Screen readers announce the close button and loading indicator in the interface language.
+- Crash notifications show Windows error codes in hexadecimal, such as 0xC0000005. You can quit immediately while an offline skirmish waits for a background update.
+- Silent installs now create a TFAF subfolder if the target folder name does not contain TFAF. This protects other files in that folder during uninstall.
+
 ## 1.1.0-beta.4 — 2026-12-19
 
 <!-- ru -->
