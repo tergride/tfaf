@@ -65,6 +65,10 @@ export class LobbyReplies {
 
   deliver(message: LobbyMessage): boolean {
     const target = typeof message.request_id === 'string' ? this.waiters.get(message.request_id) : undefined;
+    // Only the new game service sends this reply and it echoes the host request id, even on a late refusal.
+    if (!target && message.command === 'game_host_failed' && typeof message.request_id === 'string') {
+      return false;
+    }
     let awaited = false;
     for (const [id, waiter] of this.waiters) {
       if ((!target || target === waiter) && waiter.commands.includes(message.command) && waiter.accepts(message)) {

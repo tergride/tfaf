@@ -12,6 +12,7 @@ import { LobbyConnection } from './lobbyConnection.ts';
 import { LobbyKeepAlive } from './lobbyKeepAlive.ts';
 import { LobbyGameFeed } from './lobbyGameFeed.ts';
 import {
+  gameFailureReason,
   gameHasPlayer,
   type GameLaunch,
   type GameMappingContext,
@@ -126,6 +127,7 @@ export class LobbyService {
   });
   private featuredModNames = new Map<string, string>();
   private readonly pendingGameMessages: LobbyMessage[] = [];
+  private lastRestore: { gameId: number; requestId: string } | null = null;
 
   constructor(
     api: FafApi,
@@ -311,6 +313,9 @@ export class LobbyService {
       title: request.title,
       mapname: request.mapName,
       mod: request.featuredMod,
+      // The game service still requires both legacy fields, even for the latest version.
+      options: [],
+      version: 0,
       visibility: request.friendsOnly ? 'friends' : 'public',
       password: request.password,
       access: request.password ? 'password' : 'public',
@@ -318,16 +323,18 @@ export class LobbyService {
       rating_max: request.ratingMax,
       enforce_rating_range: request.enforceRatingRange,
     };
-    // The server reports a rejected game (bad title, unknown map) as an error notice instead of an answer.
+    // The legacy lobby reports a rejected game as an error notice.
     const reply = await this.replies.request(
       this.requireConnection(),
       host,
-      ['game_launch', 'notice'],
+      ['game_launch', 'game_host_failed', 'notice'],
       GAME_LAUNCH_TIMEOUT_MS,
       (message) => message.command !== 'notice' || message.style === 'error',
     );
-    if (reply.command === 'notice') {
-      const reason = stripHtml(asString(reply.text) ?? '') || t('main.lobby.noReason');
+    if (reply.command !== 'game_launch') {
+      const reason = reply.command === 'notice'
+        ? stripHtml(asString(reply.text) ?? '') || t('main.lobby.noReason')
+        : gameFailureReason(reply.reason);
       throw new Error(t('main.lobby.hostRejected', { reason }));
     }
     return parseGameLaunch(reply);
@@ -361,7 +368,10 @@ export class LobbyService {
     if (!this.connection) {
       return;
     }
-    this.connection.send({ command: 'restore_game_session', game_id: gameId });
+    // Neither server acknowledges success. Send queued reports immediately and correlate a possible refusal.
+    const requestId = randomUUID();
+    this.lastRestore = { gameId, requestId };
+    this.connection.send({ command: 'restore_game_session', game_id: gameId, request_id: requestId });
     for (const message of this.pendingGameMessages.splice(0)) {
       this.connection.send(message);
     }
@@ -531,6 +541,16 @@ export class LobbyService {
       }
       return;
     }
+    if (message.command === 'game_restore_failed') {
+      const restore = this.lastRestore;
+      if (restore && message.uid === restore.gameId && (message.request_id === undefined || message.request_id === restore.requestId)) {
+        this.lastRestore = null;
+        const text = t('main.lobby.gameRestoreFailed', { gameId: restore.gameId, reason: gameFailureReason(message.reason) });
+        this.events.onNotice({ id: randomUUID(), style: 'error', text });
+      }
+      return;
+    }
+    if (message.command === 'game_launch') this.lastRestore = null;
     const awaited = this.replies.deliver(message);
     if (message.command === 'game_launch' && !awaited) {
       if (this.takeLaunch(message)) {
@@ -640,8 +660,8 @@ export class LobbyService {
       }
       this.feed.markDirty(game.id);
     }
-    const snapshot = Array.isArray(message.games);
-    this.emitFriendEvents(this.friendActivity.gamesChanged(changes, snapshot, this.players, this.social.friends));
+    const batch = Array.isArray(message.games);
+    this.emitFriendEvents(this.friendActivity.gamesChanged(changes, batch, this.players, this.social.friends));
   }
 
   private emitFriendEvents(events: readonly FriendEvent[]): void {
@@ -716,6 +736,7 @@ export class LobbyService {
     this.keepAlive.stop();
     this.connection?.close();
     this.connection = null;
+    this.lastRestore = null;
     this.needsResync = true;
     this.previousCommand = null;
     this.replies.rejectAll(new Error(t('main.lobby.closed')));

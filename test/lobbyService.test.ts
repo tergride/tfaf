@@ -37,6 +37,10 @@ function harness(context: TestContext) {
 
 const welcome = { command: 'welcome', me: { id: 5, login: 'Player' } };
 const game = { uid: 7, title: 'Room', state: 'open', game_type: 'custom', featured_mod: 'faf', host: 'Player' };
+const host = {
+  title: 'Room', mapName: 'scmp_007', featuredMod: 'faf', password: null, friendsOnly: false,
+  ratingMin: null, ratingMax: null, enforceRatingRange: false,
+};
 
 describe('LobbyService', () => {
   it('keeps early game and player updates and replaces only the previous session on reconnect', (context) => {
@@ -52,6 +56,82 @@ describe('LobbyService', () => {
     receive(welcome);
     assert.deepEqual(lobby.getGames().map((entry) => [entry.id, entry.title]), [[7, 'Updated']]);
     assert.equal(lobby.getPlayer(5)?.login, 'Player');
+  });
+
+  it('announces changes in later game batches and individual updates, skipping the initial list on each connection', (context) => {
+    const { lobby, receive } = harness(context);
+    const events: string[] = [];
+    lobby.onFriendActivity((event) => events.push(event.type));
+    const joined = { ...game, teams_ids: [{ team_id: 2, player_ids: [8] }] };
+    const playing = { ...joined, state: 'playing' };
+    const signIn = () => {
+      receive({ command: 'player_info', players: [{ id: 8, login: 'Friend' }] });
+      receive({ command: 'social', friends: [8] });
+    };
+    signIn();
+    receive({ command: 'game_info', games: [] });
+    receive({ command: 'game_info', games: [joined, { ...game, uid: 9 }] });
+    receive({ command: 'game_info', games: [joined] });
+    receive({ command: 'game_info', games: [playing] });
+    receive({ command: 'game_info', ...playing });
+    assert.deepEqual(events, ['joinedGame', 'startedPlaying']);
+
+    lobby['closeConnection']();
+    signIn();
+    receive({ command: 'game_info', games: [playing] });
+    assert.deepEqual(events, ['joinedGame', 'startedPlaying']);
+    receive({ command: 'game_info', ...joined, uid: 9 });
+    assert.deepEqual(events, ['joinedGame', 'startedPlaying', 'joinedGame']);
+  });
+
+  it('hosts with the required legacy fields and accepts a launch without a request id', async (context) => {
+    const { lobby, receive, sent } = harness(context);
+    const launch = lobby.requestHostGame({ ...host, password: 'room', friendsOnly: true });
+    assert.deepEqual(sent[0], {
+      command: 'game_host', request_id: sent[0]?.request_id, title: 'Room', mapname: 'scmp_007', mod: 'faf',
+      options: [], version: 0, access: 'password', password: 'room', visibility: 'friends',
+      rating_min: null, rating_max: null, enforce_rating_range: false,
+    });
+    receive({ command: 'notice', style: 'info', text: 'Welcome' });
+    receive({ command: 'game_launch', uid: 7, mod: 'faf' });
+    assert.equal((await launch).uid, 7);
+  });
+
+  it('rejects hosting on either a matching game_host_failed or a legacy error notice', async (context) => {
+    const { lobby, receive, sent } = harness(context);
+    const first = lobby.requestHostGame(host);
+    const failure = { command: 'game_host_failed', request_id: sent[0]?.request_id, reason: 'player_not_ready' };
+    receive(failure);
+    await assert.rejects(first, /игрок ещё не готов/);
+
+    const second = lobby.requestHostGame(host);
+    receive(failure);
+    receive({ command: 'notice', style: 'error', text: '<b>Unknown map</b>' });
+    await assert.rejects(second, /Unknown map$/);
+  });
+
+  it('flushes reports without waiting for a restore reply and shows only a matching refusal once', (context) => {
+    const { lobby, receive, sent, notices } = harness(context);
+    lobby['state'] = { status: 'disconnected', error: null };
+    lobby.sendGameMessage('GameState', ['Ended']);
+    lobby['state'] = { status: 'connected', error: null };
+    lobby.restoreGameSession(7);
+    const requestId = sent[0]?.request_id;
+    assert.equal(typeof requestId, 'string');
+    assert.deepEqual(sent, [
+      { command: 'restore_game_session', game_id: 7, request_id: requestId },
+      { command: 'GameState', target: 'game', args: ['Ended'] },
+    ]);
+    assert.equal(lobby.hasPendingGameMessages(), false);
+    const failure = { command: 'game_restore_failed', request_id: requestId, uid: 7, reason: 'game_not_found' };
+    receive({ ...failure, uid: 8 });
+    receive({ ...failure, request_id: 'stale' });
+    assert.equal(notices.length, 0);
+    receive(failure);
+    receive(failure);
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0]?.style, 'error');
+    assert.match(notices[0].text, /7.*сервер не нашёл игру/);
   });
 
   it('rejects only the failed request and accepts a legacy launch with a broker-assigned id', async (context) => {

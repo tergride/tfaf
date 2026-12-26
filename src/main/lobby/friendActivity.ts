@@ -51,21 +51,15 @@ export class FriendActivity {
     return events;
   }
 
-  /**
-   * `snapshot` marks the full list sent after login (a `game_info` with `games`); updates of single games before it
-   * cannot be told from the state the client missed, so they raise nothing either.
-   */
+  /** The first batch after login is the snapshot. Later changes can arrive singly or in batches. */
   gamesChanged(
     changes: readonly GameChange[],
-    snapshot: boolean,
+    batch: boolean,
     players: ReadonlyMap<number, LobbyPlayer>,
     friends: ReadonlySet<number>,
   ): FriendEvent[] {
-    if (snapshot) {
-      this.gamesSynced = true;
-      return [];
-    }
     if (!this.gamesSynced) {
+      this.gamesSynced = batch;
       return [];
     }
     const events: FriendEvent[] = [];

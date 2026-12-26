@@ -10,7 +10,7 @@ import { readLobbyMap } from '../src/main/game/tfafLobby/lobbyMapInfo.ts';
 import { addMember, applyAction, applyPreset, createRoom, type NewMember, presetOf, removeMember, setMap, setMods, updateMember } from '../src/main/game/tfafLobby/lobbyRoom.ts';
 import { parseLobbyAction, parseLobbyMessage, serializeLobbyMessage } from '../src/main/game/tfafLobby/lobbyWire.ts';
 import { type DataFrame, MAX_FRAGMENT_BYTES, ReliableMessages } from '../src/main/game/tfafLobby/reliableMessages.ts';
-import { roomMessages, serverDifference } from '../src/main/game/tfafLobby/serverSync.ts';
+import { launchMessages, roomMessages, serverDifference } from '../src/main/game/tfafLobby/serverSync.ts';
 import { TfafLobbySession, type TfafLobbySessionDependencies } from '../src/main/game/tfafLobby/tfafLobbySession.ts';
 import { launchDigest, resolveLaunch } from '../src/main/game/tfafLobby/launchConfig.ts';
 import type { LaunchCatalog } from '../src/main/gameOptions/launchCatalog.ts';
@@ -577,10 +577,40 @@ describe('what the server hears', () => {
     assert.deepEqual(serverDifference(before, after), [{ command: 'GameOption', args: ['Title', '[TFAF] Saturday'] }]);
   });
 
-  it('tells whether units are forbidden, not which, as the game lobby does', () => {
+  it('sends the restriction flag as 0 or 1 for both the room and the match, keeping the list in the game', () => {
     const before = newRoom();
     const after = applyAction(before, 1, { type: 'setRestrictions', restrictions: ['T4'] });
-    assert.deepEqual(serverDifference(before, after), [{ command: 'GameOption', args: ['RestrictedCategories', true] }]);
+    assert.deepEqual(serverDifference(before, after), [{ command: 'GameOption', args: ['RestrictedCategories', 1] }]);
+    assert.deepEqual(serverDifference(after, before), [{ command: 'GameOption', args: ['RestrictedCategories', 0] }]);
+    for (const room of [before, after]) {
+      const launch = resolveLaunch(room, LAUNCH_CATALOG);
+      const messages = launchMessages(launch);
+      assert.deepEqual(launch.restrictions, room.restrictions);
+      assert.deepEqual(messages.filter(({ args }) => args[0] === 'RestrictedCategories'), [
+        { command: 'GameOption', args: ['RestrictedCategories', room === before ? 0 : 1] },
+      ]);
+    }
+  });
+
+  it('sends fractional match quality as text without changing the launch or its digest', () => {
+    const players = applyAction(addMember(newRoom(), GUEST), 2, { type: 'takeSpot', spot: 2 });
+    const room = applyAction(players, 1, { type: 'setOption', key: 'TeamSpawn', value: 'balanced_flex' });
+    const launch = resolveLaunch(room, LAUNCH_CATALOG, () => 0.5);
+    const quality = launch.options.Quality;
+    assert.ok(typeof quality === 'number' && !Number.isInteger(quality));
+    const message = launchMessages(launch).find(({ args }) => args[0] === 'Quality');
+    assert.deepEqual(message, { command: 'GameOption', args: ['Quality', String(quality)] });
+    assert.equal(launch.options.Quality, quality);
+    assert.equal(launchDigest(launch), launch.digest);
+  });
+
+  it('keeps only signed 32-bit integers numeric in GameOption messages', () => {
+    const options = { Multiplier: 1.25, Min: -2147483648, Max: 2147483647, Below: -2147483649, Above: 2147483648 };
+    const messages = roomMessages({ ...newRoom(), options });
+    const reported = messages.filter(({ args }) => Object.hasOwn(options, String(args[0]))).map(({ args }) => args);
+    assert.deepEqual(Object.fromEntries(reported), {
+      Multiplier: '1.25', Min: -2147483648, Max: 2147483647, Below: '-2147483649', Above: '2147483648',
+    });
   });
 
   it('sends only what changed and clears the slot of a player who left', () => {

@@ -301,17 +301,31 @@ export function stripHtml(text: string): string {
     .trim();
 }
 
-const JOIN_FAILURE_REASONS = new Map<string, MessageKey>([
+const GAME_FAILURE_REASONS = new Map<string, MessageKey>([
   ['bad_password', 'main.lobby.joinReasons.badPassword'],
   ['host_left_game', 'main.lobby.joinReasons.hostLeftGame'],
   ['game_not_ready', 'main.lobby.joinReasons.gameNotReady'],
+  ['not_eligible', 'main.lobby.joinReasons.notEligible'],
+  ['player_not_ready', 'main.lobby.gameReasons.playerNotReady'],
+  ['unknown_player', 'main.lobby.gameReasons.unknownPlayer'],
+  ['title_empty', 'main.lobby.gameReasons.emptyTitle'],
+  ['title_not_ascii', 'main.lobby.gameReasons.invalidTitle'],
+  ['unknown_featured_mod', 'main.lobby.gameReasons.unknownMod'],
+  ['unknown_leaderboard', 'main.lobby.gameReasons.unknownLeaderboard'],
+  ['game_not_found', 'main.lobby.gameReasons.gameNotFound'],
+  ['not_in_game', 'main.lobby.gameReasons.notInGame'],
+  ['player_ended', 'main.lobby.gameReasons.playerEnded'],
 ]);
 
-/** The `reason` of game_join_failed is a code; one the launcher does not know is shown as the server sent it. */
-export function joinFailureReason(reason: unknown): string {
+/** Host, join and restore failures carry a reason code. Keep unrecognized reasons readable. */
+export function gameFailureReason(reason: unknown, fallback: MessageKey = 'main.lobby.noReason'): string {
   const code = stripHtml(asString(reason) ?? '');
-  const key = JOIN_FAILURE_REASONS.get(code);
-  return key ? t(key) : code || t('main.lobby.joinRefused');
+  const key = GAME_FAILURE_REASONS.get(code);
+  return key ? t(key) : code || t(fallback);
+}
+
+export function joinFailureReason(reason: unknown): string {
+  return gameFailureReason(reason, 'main.lobby.joinRefused');
 }
 
 /**

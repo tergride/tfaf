@@ -10,6 +10,13 @@ export interface GameMessage {
   args: unknown[];
 }
 
+// GPGNet carries strings and signed 32-bit integers. Keep the precision of fractional options such as Quality.
+function gameOption(key: string, value: LobbyOptionValue): GameMessage {
+  const argument = typeof value === 'boolean' ? Number(value) : value;
+  const asText = typeof argument === 'number' && (!Number.isInteger(argument) || argument < -2_147_483_648 || argument > 2_147_483_647);
+  return { command: 'GameOption', args: [key, asText ? String(argument) : argument] };
+}
+
 function optionMessages(room: LobbyRoom): GameMessage[] {
   const options: [string, LobbyOptionValue][] = [
     ['ScenarioFile', room.map.scenario],
@@ -20,7 +27,7 @@ function optionMessages(room: LobbyRoom): GameMessage[] {
     ['RestrictedCategories', room.restrictions.length > 0],
     ...Object.entries(room.options),
   ];
-  return options.map(([key, value]) => ({ command: 'GameOption', args: [key, value] }));
+  return options.map(([key, value]) => gameOption(key, value));
 }
 
 function modMessages(room: LobbyRoom): GameMessage[] {
@@ -76,8 +83,8 @@ function slotsMessages(room: LobbyRoom): GameMessage[] {
  */
 export function launchMessages(launch: LobbyLaunch): GameMessage[] {
   const options: GameMessage[] = [
-    ...Object.entries(launch.options).map(([key, value]) => ({ command: 'GameOption', args: [key, value] })),
-    { command: 'GameOption', args: ['RestrictedCategories', launch.restrictions.length > 0] },
+    ...Object.entries(launch.options).map(([key, value]) => gameOption(key, value)),
+    gameOption('RestrictedCategories', launch.restrictions.length > 0),
   ];
   const armies = launch.armies.flatMap((army, index) => {
     const values: [string, number][] = [
